@@ -286,14 +286,22 @@ class Shipment(Base):
     route_set_by = Column(String(120), nullable=True)       # who set them (username), for the page
     route_set_at = Column(DateTime, nullable=True)
 
+    # Values a user typed on the page ("Edit all") because the source was not up to date yet. They win over the source:
+    # a sync stores what IT says as "source" and keeps the user's value (helpers/manual_edits.py).
+    # {column: {"value", "source", "by", "at"}}; empty / NULL = nothing edited.
+    edits = Column(JSON, nullable=True)
+
     # Typed by a user on the client page (Edit), never written by a source sync
     intris_no = Column(String(120), nullable=True)          # the Intris number, shown after ITOS
     product = Column(String(120), nullable=True)            # reserved: what fills it is decided later
 
     # TMS result — written by the job runner, never by a source sync
-    # "not_started" | "queued" | "running" | "done" | "failed" | "needs_relogin"
+    # "not_started" | "queued" | "running" | "done" | "partial" | "failed" | "needs_relogin"
+    # partial = some containers were created (each with its own File No. on the container), the rest can still be
     tms_status = Column(String(20), nullable=False, default="not_started")
-    tms_file_no = Column(String(60), nullable=True)        # the TMS File No. of the whole shipment
+    # The File No. / first order of the LATEST run only (reset when a new batch is queued): what a run that stopped
+    # left in TMS. The File No. of each created container is on the container (ShipmentContainer.tms_file_no).
+    tms_file_no = Column(String(60), nullable=True)
     # The number of the order the flow CREATED FIRST, saved the moment the card shows it (before anything else is
     # filled), so a run that stops later still leaves a trace of what exists in TMS.
     tms_first_order_no = Column(String(60), nullable=True)
@@ -354,8 +362,12 @@ class ShipmentContainer(Base):
     depot_out_reference = Column(String(120), nullable=True)
     remarks = Column(String(255), nullable=True)
 
-    # TMS result: this container's own order number
+    # TMS result: this container's own order number, and the File No. of the batch it was created in (containers
+    # created together share one File No.; a BL can be created in several batches, so in several File Nos.)
     tms_order_no = Column(String(60), nullable=True)
+    tms_file_no = Column(String(60), nullable=True)
+    # this container's values typed by a user ("Edit all"), the same way as Shipment.edits; never once it is created
+    edits = Column(JSON, nullable=True)
     tms_status = Column(String(20), nullable=False, default="pending")  # pending|done|failed
 
     shipment = relationship("Shipment", back_populates="containers")
@@ -376,8 +388,14 @@ class ShipmentFile(Base):
     size = Column(Integer, nullable=False)
     uploaded_by = Column(Integer, ForeignKey("users.id"), nullable=True)
     uploaded_at = Column(DateTime, default=utcnow, nullable=False)
+    # Which containers the document belongs to: empty / NULL = "All" (every batch of the shipment gets it, attached to
+    # the first order and copied); a list of container numbers = "Separate" (only those containers' own orders get it).
+    container_nos = Column(JSON, nullable=True)
 
     shipment = relationship("Shipment", back_populates="files")
+
+    def belongs_to_all(self) -> bool:
+        return not self.container_nos
 
 
 # ─────────────────────────────────────────────────────────────────────────────

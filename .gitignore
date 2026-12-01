@@ -32,3 +32,20 @@ traces/
 .DS_Store
 .vscode/
 .idea/
+
+# Anything that can hold a live session, a password or customer data
+*.har
+*.log
+*.webm
+*.trace.zip
+storage_state*.json
+screenshots/
+videos/
+
+# Tools / OS
+.pytest_cache/
+.coverage
+node_modules/
+Thumbs.db
+*.bak
+*.tmp

@@ -29,7 +29,7 @@ from database.db import SessionLocal
 from database.models import Client, JobVideo, Shipment, ShipmentContainer, ShipmentFile, TmsCredential, TmsJob
 from database import source_sync
 from helpers import carriers as carrier_svc
-from helpers import flows, job_video, jobs, order_preview, shipment_files, tms_worker, tradelanes
+from helpers import flows, job_video, jobs, manual_edits, order_preview, shipment_files, tms_worker, tradelanes
 from helpers.audit import audit
 from helpers.convert import json_number as _n, iso as _d, slugify
 from helpers.decorators import client_access_required
@@ -76,6 +76,7 @@ SEARCH_SHIPMENT = (Shipment.itos_no, Shipment.client_ref, Shipment.tms_customer_
                    Shipment.depot_in_address, Shipment.depot_out_address)
 SEARCH_CONTAINER = (ShipmentContainer.container_no, ShipmentContainer.tms_customer_ref, ShipmentContainer.forwarder,
                     ShipmentContainer.container_type, ShipmentContainer.seal_no, ShipmentContainer.tms_order_no,
+                    ShipmentContainer.tms_file_no,
                     ShipmentContainer.goods, ShipmentContainer.depot_out_address)
 
 
@@ -109,6 +110,26 @@ def route_view(client, s, code_of) -> dict:
             "route_customer_own": bool(s.route_customer_no), "route_lane_own": bool(s.route_tradelane_no),
             "rule_customer_no": rule_customer, "rule_tradelane_no": rule_lane,
             "route_set_by": s.route_set_by, "route_set_at": s.route_set_at.isoformat() if s.route_set_at else None}
+
+
+def _chosen_containers(body: dict):
+    """{shipment id: [container no. ...]} from a request's "containers" (keys may come as strings); {} when not given,
+    False when it is not that shape."""
+    raw = body.get("containers")
+    if raw is None:
+        return {}
+    if not isinstance(raw, dict):
+        return False
+    out = {}
+    for k, nos in raw.items():
+        try:
+            sid = int(k)
+        except (TypeError, ValueError):
+            return False
+        if not isinstance(nos, list) or not all(isinstance(n, str) and len(n) <= 40 for n in nos):
+            return False
+        out[sid] = [n.strip() for n in nos if n.strip()]
+    return out
 
 
 def make_blueprint(flow_slug: str | None = None) -> Blueprint:
@@ -225,14 +246,19 @@ def make_blueprint(flow_slug: str | None = None) -> Blueprint:
                     "vessel_name": s.vessel_name,
                     "ata_date": _d(s.depot_out_from),     # the source's ata_date is stored as depot_out_from
                     "bl_number": s.bl_number,
-                    "tms_file_no": s.tms_file_no,
+                    # every File No. of the BL (one per batch), else what the latest run left
+                    "tms_file_no": ", ".join(dict.fromkeys(c.tms_file_no for c in s.containers if c.tms_file_no))
+                                   or s.tms_file_no,
                     "tms_first_order_no": s.tms_first_order_no,
                     "tms_status": s.tms_status,
                     "tms_error": s.tms_error,
-                    "selectable": s.tms_status in jobs.QUEUEABLE,
+                    "created_count": sum(1 for c in s.containers if c.tms_order_no),
+                    "edited": manual_edits.marks(s),
+                    "selectable": s.tms_status in jobs.QUEUEABLE and bool(jobs.remaining(s)),
                     "activity": activity(s),
                     "videos": videos.get(s.id, []),
                     "files": [{"id": f.id, "doc_type": f.doc_type, "name": f.original_name, "size": f.size,
+                               "containers": f.container_nos or [],       # [] = All
                                "missing": not shipment_files.exists(f)} for f in s.files],
                     "depot_in": s.depot_in_address,
                     "depot_in_reference": s.depot_in_reference,
@@ -257,6 +283,8 @@ def make_blueprint(flow_slug: str | None = None) -> Blueprint:
                         "depot_in_reference": c.depot_in_reference or s.depot_in_reference,
                         "depot_in_reference_own": bool(c.depot_in_reference),
                         "tms_order_no": c.tms_order_no,
+                        "tms_file_no": c.tms_file_no,
+                        "edited": manual_edits.marks(c),
                         **_container_values(c, s),
                     } for c in s.containers],
                 } for s in shipments],
@@ -290,8 +318,14 @@ def make_blueprint(flow_slug: str | None = None) -> Blueprint:
     @bp.route("/<client_slug>/preview", methods=["POST"])
     @client_access_required()
     def preview(client_slug):
-        """What Create would type into TMS for the selected shipments — read-only, nothing is queued or saved."""
-        ids = (request.get_json(silent=True) or {}).get("shipment_ids")
+        """What Create would type into TMS for the selected shipments — read-only, nothing is queued or saved.
+        "containers": {shipment id: [container no. ...]} previews only those (a batch); else every container still
+        to create."""
+        body = request.get_json(silent=True) or {}
+        ids = body.get("shipment_ids")
+        chosen = _chosen_containers(body)
+        if chosen is False:
+            return jsonify({"error": "The chosen containers are not valid."}), 400
         if not isinstance(ids, list) or not ids or not all(isinstance(i, int) for i in ids):
             return jsonify({"error": "Select at least one shipment."}), 400
         session = SessionLocal()
@@ -306,7 +340,7 @@ def make_blueprint(flow_slug: str | None = None) -> Blueprint:
                 if shipment is None or shipment.client_id != client.id:
                     continue
                 try:
-                    out.append(order_preview.preview(session, client, shipment))
+                    out.append(order_preview.preview(session, client, shipment, chosen.get(sid)))
                 except Exception as e:                   # noqa: BLE001 — one shipment's problem must not hide the rest
                     current_app.logger.warning("Preview of shipment %s failed: %s", sid, e)
                     out.append({"shipment": shipment.itos_no or shipment.bl_number, "error": str(e).splitlines()[0][:300]})
@@ -374,12 +408,71 @@ def make_blueprint(flow_slug: str | None = None) -> Blueprint:
         finally:
             session.close()
 
+    # ── "Edit all": a user types the values the source does not have yet (helpers/manual_edits.py) ─────────────
+
+    @bp.route("/<client_slug>/shipments/<int:shipment_id>/edit", methods=["GET"])
+    @client_access_required()
+    def edit_form(client_slug, shipment_id):
+        session = SessionLocal()
+        try:
+            client = client_or_404(session, client_slug)
+            shipment = shipment_or_404(session, client, shipment_id)
+            return jsonify({"shipment": shipment.itos_no or shipment.bl_number,
+                            "editable": shipment.tms_status in jobs.QUEUEABLE and bool(jobs.remaining(shipment)),
+                            **manual_edits.form(shipment)})
+        finally:
+            session.close()
+
+    @bp.route("/<client_slug>/shipments/<int:shipment_id>/edit", methods=["POST"])
+    @client_access_required()
+    def edit_save(client_slug, shipment_id):
+        """{"shipment": {column: text}, "containers": {container no.: {column: text}}} (only what changed), or
+        {"reset": true} = back to the source's values."""
+        body = request.get_json(silent=True) or {}
+        session = SessionLocal()
+        try:
+            client = client_or_404(session, client_slug)
+            shipment = shipment_or_404(session, client, shipment_id)
+            if shipment.tms_status not in jobs.QUEUEABLE or not jobs.remaining(shipment):
+                return jsonify({"error": "This shipment is queued, running or fully created — it can no longer be edited."}), 409
+            who = g.user.get("username") or str(g.user["user_id"])
+            if body.get("reset") is True:
+                back = manual_edits.reset(shipment)
+                for c in shipment.containers:
+                    if not c.tms_order_no:
+                        back += [f"{c.container_no} {col}" for col in manual_edits.reset(c)]
+                if back:
+                    audit(session, g.user["user_id"], "edit_reset", client.name,
+                          f"{shipment.itos_no or shipment.bl_number}: back to the source — {', '.join(back)[:400]}")
+                session.commit()
+                return jsonify({"changed": len(back), "problems": jobs.build_payload(session, client, shipment)[1]})
+            try:
+                changed = manual_edits.apply(shipment, body, who)
+            except manual_edits.EditRejected as e:
+                session.rollback()
+                return jsonify({"error": str(e)}), 400
+            if changed:
+                audit(session, g.user["user_id"], "edit_values", client.name,
+                      f"{shipment.itos_no or shipment.bl_number}: {', '.join(changed)[:400]}")
+            session.commit()
+            # what would still stop a Create (unknown depot, carrier ...): shown to the user straight away
+            session.refresh(shipment)
+            return jsonify({"changed": len(changed), "problems": jobs.build_payload(session, client, shipment)[1]})
+        finally:
+            session.close()
+
     @bp.route("/<client_slug>/create", methods=["POST"])
     @client_access_required()
     def create(client_slug):
-        ids = (request.get_json(silent=True) or {}).get("shipment_ids")
+        body = request.get_json(silent=True) or {}
+        ids = body.get("shipment_ids")
         if not isinstance(ids, list) or not ids or not all(isinstance(i, int) for i in ids):
             return jsonify({"error": "Select at least one shipment."}), 400
+        chosen = _chosen_containers(body)
+        if chosen is False:
+            return jsonify({"error": "The chosen containers are not valid."}), 400
+        if any(not nos for nos in chosen.values()):
+            return jsonify({"error": "Choose at least one container to create."}), 400
         session = SessionLocal()
         try:
             client = client_or_404(session, client_slug)
@@ -387,7 +480,7 @@ def make_blueprint(flow_slug: str | None = None) -> Blueprint:
                 return jsonify({"error": f"There is no TMS order flow for {client.client_name} yet — "
                                          "ask an administrator to add it."}), 409
             try:
-                return jsonify(jobs.enqueue(session, g.user["user_id"], client, ids))
+                return jsonify(jobs.enqueue(session, g.user["user_id"], client, ids, chosen or None))
             except jobs.JobError as e:
                 session.rollback()
                 return jsonify({"error": str(e)}), 400
@@ -410,12 +503,15 @@ def make_blueprint(flow_slug: str | None = None) -> Blueprint:
             if upload is None:
                 return jsonify({"error": "No file received."}), 400
             try:
+                # "containers": the container numbers this document belongs to ("Separate"); empty = All
+                nos = [n for n in re.split(r"[,\s]+", request.form.get("containers", "")) if n][:200]
                 sf = shipment_files.save_upload(session, shipment, upload, g.user["user_id"],
-                                                request.form.get("doc_type", ""))
+                                                request.form.get("doc_type", ""), nos or None)
             except shipment_files.FileRejected as e:
                 session.rollback()
                 return jsonify({"error": str(e)}), 400
-            return jsonify({"id": sf.id, "doc_type": sf.doc_type, "name": sf.original_name, "size": sf.size})
+            return jsonify({"id": sf.id, "doc_type": sf.doc_type, "name": sf.original_name, "size": sf.size,
+                            "containers": sf.container_nos or []})
         finally:
             session.close()
 

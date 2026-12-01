@@ -48,7 +48,8 @@ from sqlalchemy import func, text
 
 from database.models import Client, Shipment, ShipmentContainer
 from helpers.convert import clean_text, key as _key, parse_date, parse_number
-from helpers.shipment_rules import build_remarks, is_no_reference_quay, out_reference
+from helpers.shipment_rules import build_remarks, out_reference
+from helpers import manual_edits
 
 logger = logging.getLogger("source_sync")
 
@@ -73,7 +74,6 @@ WEIGHTS = ("qty", "gross_weight", "net_weight")       # numbers; a container on 
 # Everything in SHIPMENT_MAP (except the ITOS number) plus the two derived values may differ per container of a BL:
 # the shipment keeps the first container's value, a container whose value differs keeps its own (same column name).
 PER_CONTAINER = [k for k in SHIPMENT_MAP if k != "itos_no"] + ["remarks", "depot_out_reference"]
-LOCKED_STATUSES = {"queued", "running", "done"}
 LIST_CAP = 200
 COMMIT_EVERY = 20
 
@@ -198,10 +198,14 @@ def _take_write_lock(session) -> None:
 
 
 def _locked_reason(shipment: Shipment) -> str | None:
-    if shipment.tms_status in LOCKED_STATUSES:
+    """Why a sync leaves this shipment alone. A BL created in TMS only partly is NOT locked: its containers still to
+    create are updated (the created ones never are)."""
+    if shipment.tms_status in ("queued", "running"):
         return f"it is {shipment.tms_status}"
-    if shipment.tms_first_order_no or shipment.tms_file_no or any(c.tms_order_no for c in shipment.containers):
-        return "TMS already has orders for it"
+    if shipment.tms_status in ("failed", "needs_relogin") and (shipment.tms_first_order_no or shipment.tms_file_no):
+        return "the last run left an unfinished order in TMS"
+    if shipment.tms_status == "done" and not any(c.tms_order_no for c in shipment.containers):
+        return "it is done"
     return None
 
 
@@ -311,7 +315,10 @@ def _sync_group(session, g, result) -> None:
             _add(result["locked"], {"bl_number": bl, "client": client.name, "reason": why})
             return
 
-    changed = _assign(shipment, values)
+    # Every container already in TMS: the shipment's values stay as they were created (only a NEW container the
+    # source adds to the BL is taken in, below). Otherwise a user's "Edit all" values are kept over the source's.
+    all_created = bool(shipment.containers) and all(c.tms_order_no for c in shipment.containers)
+    changed = False if all_created else _assign(shipment, manual_edits.reapply(shipment, values))
     shipment.synced_at = datetime.datetime.utcnow()
 
     existing = {c.container_no: c for c in shipment.containers}
@@ -333,7 +340,11 @@ def _sync_group(session, g, result) -> None:
             session.add(ShipmentContainer(shipment=shipment, container_no=cn, **cvals))
             result["containers"]["created"] += 1
             changed = True
-        elif _assign(c, cvals):
+            if shipment.tms_status == "done":            # a new container on a BL whose others are all created
+                shipment.tms_status = "partial"
+        elif c.tms_order_no:                             # created in TMS: never changed by a sync
+            continue
+        elif _assign(c, manual_edits.reapply(c, cvals)):
             result["containers"]["updated"] += 1
             changed = True
     if no_number:

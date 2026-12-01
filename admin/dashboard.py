@@ -31,8 +31,14 @@ def resolve_period(period, since, until, tz_name):
         raise DashboardError(str(e))
 
 
+def _containers(job) -> list:
+    """The containers THIS job created (its payload's batch); a BL created in several batches has one job per batch."""
+    mine = {c.get("container_no") for c in (job.payload or {}).get("containers") or []}
+    return [c for c in job.shipment.containers if c.container_no in mine] or list(job.shipment.containers)
+
+
 def _orders(job) -> int:
-    return sum(1 for c in job.shipment.containers if c.tms_order_no)
+    return sum(1 for c in _containers(job) if c.tms_order_no)
 
 
 def _jobs(session, since=None, until=None, user_id=None, client_id=None, search=None):
@@ -134,9 +140,10 @@ def job_list(session, user_id=None, client_id=None, since=None, until=None, limi
         sh = j.shipment
         out.append({
             "job_id": j.id, "timestamp": utc_iso(j.finished_at), "status": j.status,
-            "itos_no": sh.itos_no, "client_ref": sh.client_ref, "file_no": sh.tms_file_no,
-            "orders": [{"container_no": c.container_no, "tms_order_no": c.tms_order_no} for c in sh.containers],
-            "order_count": _orders(j), "container_count": len(sh.containers),
+            "itos_no": sh.itos_no, "client_ref": sh.client_ref,
+            "file_no": ", ".join(dict.fromkeys(c.tms_file_no for c in _containers(j) if c.tms_file_no)) or sh.tms_file_no,
+            "orders": [{"container_no": c.container_no, "tms_order_no": c.tms_order_no} for c in _containers(j)],
+            "order_count": _orders(j), "container_count": len(_containers(j)),
             "message": j.error_message, "code": j.error_code,
         })
     return out

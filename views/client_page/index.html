@@ -56,8 +56,8 @@
           </div>
         </div>
         <button type="button" class="btn btn-ghost" id="sync-btn" title="Load the latest shipments of this client from the source">Sync</button>
-        <button type="button" class="btn btn-ghost" id="edit-btn" disabled title="Set the Intris no. and the customer no. / trade lane of the selected shipments">Edit</button>
-        <button type="button" class="btn btn-ghost" id="preview-btn" disabled title="See what Create would type into TMS for the selected shipments">Preview</button>
+        <button type="button" class="btn btn-ghost" id="edit-btn" disabled title="Set the Intris no., the customer no. / trade lane, or all values of the selected shipments (shortcut: E)">Edit</button>
+        <button type="button" class="btn btn-ghost" id="preview-btn" disabled title="See what Create would type into TMS for the selected shipments (shortcut: double-click a row to select it, then Space = Preview, E = Edit, A = Attach)">Preview</button>
         <button type="button" class="btn btn-primary" id="create-btn" disabled>Create</button>
       </div>
     </div>
@@ -122,6 +122,7 @@
         <button type="button" class="attach-close icon-btn" id="attach-close" aria-label="Close">✕</button>
       </div>
       <div class="notice attach-error" id="attach-error" role="status"></div>
+      <div class="attach-bar" id="attach-bar"></div>
       <div class="attach-grid" id="attach-grid"></div>
     </div>
   </div>
@@ -157,6 +158,28 @@
         <span class="route-spacer"></span>
         <button type="button" class="btn btn-ghost" id="route-cancel">Cancel</button>
         <button type="button" class="btn btn-primary" id="route-save">Save</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Edit all: the values a user types because the source is not up to date yet (kept over later syncs) -->
+  <div class="attach-overlay modal-overlay" id="editall-overlay">
+    <div class="attach-panel editall-panel" role="dialog" aria-modal="true" aria-labelledby="editall-title">
+      <div class="attach-head">
+        <div>
+          <div class="attach-title" id="editall-title">Edit all values</div>
+          <div class="attach-sub">Type what the source does not have yet. Saved values are kept when the sync runs later
+            (marked ✎); <b>Reset to source</b> takes the source's values again. Dates as dd/mm/yyyy.</div>
+        </div>
+        <button type="button" class="attach-close icon-btn" id="editall-close" aria-label="Close">✕</button>
+      </div>
+      <div class="notice" id="editall-error" role="status"></div>
+      <div class="editall-body" id="editall-body"></div>
+      <div class="route-actions">
+        <button type="button" class="btn btn-ghost" id="editall-reset" title="Forget the typed values: use the source's values again">Reset to source</button>
+        <span class="route-spacer"></span>
+        <button type="button" class="btn btn-ghost" id="editall-cancel">Cancel</button>
+        <button type="button" class="btn btn-primary" id="editall-save">Save</button>
       </div>
     </div>
   </div>
