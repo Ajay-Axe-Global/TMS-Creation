@@ -197,8 +197,17 @@ def build_job(session, payload: dict, files: list, flow) -> dict:
     # (the Container No. field types what the client's mapping says, the plain container number when it says nothing)
     data["containerNo"] = (g.get("containerNo") or first["container_no"]) if single else ""
     data["sealNo"] = g.get("sealNo", "") if single else ""
-    # every attached document with the TMS Document Types zone it was dropped under
-    data["files"] = [{"path": f["path"], "docType": f["doc_type"]} for f in files]
+    # Every attached document with the TMS Document Types zone it was dropped under. "All" documents (and, for a
+    # batch of ONE container, every document) go on the first order before the copy, so every copy gets them too.
+    # A "Separate" document goes only on its own containers' orders: attached in each order's edit step (container()
+    # below), never before the copy — a copy would otherwise inherit it.
+    # A "Separate" document chosen for EVERY container of this batch is the same as All: attached once, copied.
+    batch_nos = {c["container_no"].upper() for c in containers}
+    shared = lambda f: (single or not f.get("containers")                                  # noqa: E731
+                        or batch_nos <= {str(n).upper() for n in f["containers"]})
+    data["files"] = [{"path": f["path"], "docType": f["doc_type"]} for f in files if shared(f)]
+    own_files = lambda c: [{"path": f["path"], "docType": f["doc_type"]} for f in files      # noqa: E731
+                           if not shared(f) and c["container_no"].upper() in {str(n).upper() for n in f["containers"]}]
 
     # ── Lines: Depot Out, Unload, Depot In (a depot line is skipped when the shipment has no such depot) ──
     # The template order is filled from the FIRST container, so its own depot (when it has one) comes first:
@@ -268,6 +277,7 @@ def build_job(session, payload: dict, files: list, flow) -> dict:
                 "depotInNo": in_no, "depotInRef": in_ref, "depotInDate": in_booked,
                 "goodNo": _text(cg.get("goodNo")), "quantity": cg.get("quantity") or "",
                 "grossWeight": cg.get("grossWeight") or "", "netWeight": cg.get("netWeight") or "",
+                "files": own_files(c),                   # this order's own ("Separate") documents
                 **descriptions(c, cg)}
 
     return {"data": data, "containers": [container(c) for c in containers], "calcRevenues": True}

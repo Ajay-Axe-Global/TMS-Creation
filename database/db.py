@@ -83,6 +83,9 @@ _UPGRADES = (
     "ALTER TABLE client_trade_lanes DROP CONSTRAINT IF EXISTS uq_client_lane_carrier",
     "CREATE UNIQUE INDEX IF NOT EXISTS uq_client_lane_rule "
     "ON client_trade_lanes (client_id, carrier, coalesce(container_type, ''))",
+    # File No. per container (batches): a container created before this existed gets its shipment's File No.
+    "UPDATE shipment_containers c SET tms_file_no = s.tms_file_no FROM shipments s "
+    "WHERE c.shipment_id = s.id AND c.tms_order_no IS NOT NULL AND c.tms_file_no IS NULL AND s.tms_file_no IS NOT NULL",
 )
 
 

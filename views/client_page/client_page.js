@@ -18,18 +18,25 @@
   let docTypes = [{ id: "ANDER", label: "ANDER" }];
   let laneChoices = [];                // the client's customer no. / trade lane pairs (Admin > Clients), for Edit
   let attachSid = null;                // the shipment whose attach panel is open
+  // Who the documents being added belong to: undefined = not chosen yet (All / Separate is asked first), null = All
+  // (the whole shipment), "choose" = picking containers, [container no. ...] = Separate (only those containers)
+  let attachScope;
+  const attachPick = new Set();        // the containers ticked while choosing "Separate"
 
   $("logout-btn").addEventListener("click", () => Auth.logout());
       ui.themeToggle($("theme-btn"));
 
-  const STATUS_LABEL = { queued: "Queued", running: "Running", done: "Created", failed: "Failed",
+  const STATUS_LABEL = { queued: "Queued", running: "Running", done: "Created", partial: "Partly created", failed: "Failed",
     needs_relogin: "Needs re-login", dry_run: "Dry run OK" };
+  // containers of a shipment that have no TMS order yet (the only ones a new batch can take)
+  const openContainers = s => s.containers.filter(c => !c.tms_order_no);
   const fmtSize = n => n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(0)} KB` : `${(n / 1048576).toFixed(1)} MB`;
 
   // One table cell. `label` feeds the narrow-screen card layout; empty values show a dash.
-  const cell = (label, v, cls = "") => {
+  const cell = (label, v, cls = "", mark = null) => {
     const empty = v === null || v === undefined || v === "";
-    return `<td class="${cls}" data-label="${label}">${empty ? '<span class="empty-cell">—</span>' : esc(v)}</td>`;
+    const tip = mark ? ` title="${esc(`Typed by ${mark.by || "a user"} — the source says: ${mark.source || "nothing"}`)}"` : "";
+    return `<td class="${cls}" data-label="${label}"${tip}>${empty ? '<span class="empty-cell">—</span>' : esc(v)}</td>`;
   };
   // Customer No / Trade Lane: a value a user set with Edit is marked, with who set it and what the rule would give
   const routeCell = (label, v, own, s) => {
@@ -38,6 +45,20 @@
     const tip = `Set with Edit${s.route_set_by ? " by " + s.route_set_by : ""} — the rule gives ${rule || "nothing"}`;
     return `<td class="mono nowrap route-own" data-label="${label}" title="${esc(tip)}">${esc(v)} <span class="route-mark">✎</span></td>`;
   };
+  // S.No: a blue dot when a value of this row was typed by a user ("Edit all"); hover lists which
+  const ED_LABEL = { client_ref: "Client ref", tms_customer_ref: "TMS customer ref", forwarder: "Forwarder", adr_nadr: "ADR/NADR",
+    carrier: "Carrier", vessel_name: "Vessel", country_of_origin: "Country of origin", country_of_destination: "Country of destination",
+    depot_out_from: "ATA", vgm_closing_date: "VGM closing", closing_date: "Closing", depot_out_address: "Depot Out address",
+    depot_out_reference: "Depot Out ref", depot_out_date: "Depot Out booked", depot_in_address: "Depot In address",
+    depot_in_reference: "Depot In ref", depot_in_date: "Depot In booked", remarks: "Remarks", container_type: "Type",
+    seal_no: "Seal", goods: "Goods", qty: "Qty", gross_weight: "Gross weight", net_weight: "Net weight" };
+  function edDot(s, c, first, closed) {
+    const keys = new Set([...(first ? Object.keys(s.edited || {}) : []),
+      ...((closed ? s.containers : c ? [c] : []).flatMap(x => Object.keys(x.edited || {})))]);
+    if (!keys.size) return "";
+    const tip = "Typed by a user (kept over the sync): " + [...keys].map(k => ED_LABEL[k] || k).join(", ");
+    return `<span class="ed-dot" title="${esc(tip)}" aria-label="${esc(tip)}"></span>`;
+  }
   const blank = (label) => `<td class="blank" data-label="${label}"></td>`;
   const fmtDate = iso => iso ? iso.split("-").reverse().join("/") : "";          // 2026-11-02 -> 02/11/2026
 
@@ -102,14 +123,29 @@
   }
 
   // One button opens the attach panel; a chip per document type shows what is already attached.
-  function filesCell(s) {
+  const chipsOf = files => {
     const byType = {};
-    s.files.forEach(f => { (byType[f.doc_type] = byType[f.doc_type] || []).push(f); });
-    const chips = Object.entries(byType).map(([t, fs]) =>
+    files.forEach(f => { (byType[f.doc_type] = byType[f.doc_type] || []).push(f); });
+    return Object.entries(byType).map(([t, fs]) =>
       `<span class="ftype${fs.some(f => f.missing) ? " missing" : ""}">${esc(t)} <b>${fs.length}</b></span>`).join("");
+  };
+  const ownFiles = (s, c) => c ? s.files.filter(f => (f.containers || []).includes(c.container_no)) : [];
+  // The shipment's row: the files for every container (closed: every file of the BL). An open container row: the
+  // files of that container only — a click opens the panel on that container.
+  function filesCell(s, c, first, openRows) {
+    if (!first) {
+      const own = ownFiles(s, c);
+      if (!own.length && !(s.selectable && c && !c.tms_order_no)) return blank("Files");
+      return `<td data-label="Files"><button type="button" class="attach-btn own${own.length ? " has-files" : ""}" data-attach="${s.id}"
+        data-attach-c="${esc(c.container_no)}" title="Documents of ${esc(c.container_no)} only">${own.length ? chipsOf(own) : "📎 Add"}</button></td>`;
+    }
+    const shown = openRows ? s.files.filter(f => !(f.containers || []).length) : s.files;
+    const own = openRows ? ownFiles(s, c) : [];
     if (!s.selectable && !s.files.length) return `<td data-label="Files"><span class="empty-cell">—</span></td>`;
-    return `<td data-label="Files"><button type="button" class="attach-btn${s.files.length ? " has-files" : ""}" data-attach="${s.id}"
-      title="${s.selectable ? "Attach documents" : "View the attached documents"}">${s.files.length ? chips : "📎 Attach"}</button></td>`;
+    return `<td data-label="Files"><div class="files-wrap"><button type="button" class="attach-btn${shown.length ? " has-files" : ""}" data-attach="${s.id}"
+      title="${s.selectable ? (openRows ? "Documents for all containers" : "Attach documents") : "View the attached documents"}">${
+      shown.length ? chipsOf(shown) : "📎 Attach"}</button>${own.length ? `<button type="button" class="attach-btn own has-files"
+      data-attach="${s.id}" data-attach-c="${esc(c.container_no)}" title="Documents of ${esc(c.container_no)} only">${chipsOf(own)}</button>` : ""}</div></td>`;
   }
 
   // The container's TMS order number. While a run is still going, the number of the order it created FIRST is
@@ -154,10 +190,12 @@
   }
   function statusCell(s) {
     if (s.tms_status === "not_started") return `<td class="status-col" data-label="Status"><span class="empty-cell">—</span></td>`;
-    if (s.tms_status === "done" && s.tms_error) {
+    const label = s.tms_status === "partial" ? `Partly created ${s.created_count} / ${s.containers.length}`
+      : (STATUS_LABEL[s.tms_status] || s.tms_status);
+    if ((s.tms_status === "done" || s.tms_status === "partial") && s.tms_error) {
       const open = noteOpen === s.id;
       return `<td class="status-col" data-label="Status"><span class="status-wrap">
-        <span class="status-badge done">${esc(STATUS_LABEL.done || "Created")}</span>
+        <span class="status-badge ${s.tms_status}">${esc(label)}</span>
         <button type="button" class="status-dot" data-note="${s.id}" aria-expanded="${open}" title="Show the note" aria-label="Show the note"></button></span></td>`;
     }
     let note = "";
@@ -165,7 +203,9 @@
       note = `<div class="status-note">${esc(s.activity.message)}</div>`;
     else if (s.tms_error)
       note = `<div class="status-note ${s.tms_status === "dry_run" ? "" : "err"}">${esc(s.tms_error)}</div>`;
-    return `<td class="status-col" data-label="Status"><span class="status-badge ${s.tms_status}">${esc(STATUS_LABEL[s.tms_status] || s.tms_status)}</span>${note}</td>`;
+    const part = s.created_count && s.tms_status !== "done" && s.tms_status !== "partial"
+      ? `<div class="status-note">${s.created_count} of ${s.containers.length} containers created earlier</div>` : "";
+    return `<td class="status-col" data-label="Status"><span class="status-badge ${s.tms_status}">${esc(label)}</span>${note}${part}</td>`;
   }
 
   // The screen recording(s) of this shipment's runs: a play icon (a retried shipment has one per run, picked in the player).
@@ -214,42 +254,44 @@
       return rows.map((c, i) => {
         n++;
         const first = i === 0;
+        // the ✎ of a value a user typed: the container's own edit, else the shipment's
+        const m = f => (c && c.edited && c.edited[f]) || (s.edited && s.edited[f]) || null;
         return `<tr class="${first ? "group-start" : "cont"}${selected.has(s.id) ? " selected" : ""}" data-sid="${s.id}">
           ${first
             ? `<td class="checkbox-cell" data-label="Select"><input type="checkbox" class="row-checkbox" data-id="${s.id}" ${selected.has(s.id) ? "checked" : ""} ${s.selectable ? "" : "disabled"} aria-label="Select ${esc(s.itos_no)}" /></td>`
             : blank("Select")}
-          <td class="num-cell" data-label="S.No">${n}</td>
+          <td class="num-cell" data-label="S.No">${edDot(s, c, first, multi && !open)}${n}</td>
           ${routeCell("Customer No", s.customer_no, s.route_customer_own, s)}
           ${routeCell("Trade Lane", s.tradelane_no, s.route_lane_own, s)}
           ${cell("ITOS", s.itos_no, "mono ship")}
           ${cell("Intris No", s.intris_no, "mono ship nowrap")}
           ${cell("Product", per(c, s, "product"), cls(c, "product", "nowrap"))}
-          ${cell("Client Ref", per(c, s, "client_ref"), cls(c, "client_ref", ""))}
-          ${cell("TMS Customer Ref", per(c, s, "tms_customer_ref"), cls(c, "tms_customer_ref", "nowrap"))}
-          ${cell("Forwarder", per(c, s, "forwarder"), cls(c, "forwarder", "nowrap"))}
-          ${cell("ATA", fmtDate(per(c, s, "ata_date")), cls(c, "depot_out_from", "mono nowrap"))}
-          ${cell("Carrier", per(c, s, "carrier"), cls(c, "carrier", ""))}
+          ${cell("Client Ref", per(c, s, "client_ref"), cls(c, "client_ref", ""), m("client_ref"))}
+          ${cell("TMS Customer Ref", per(c, s, "tms_customer_ref"), cls(c, "tms_customer_ref", "nowrap"), m("tms_customer_ref"))}
+          ${cell("Forwarder", per(c, s, "forwarder"), cls(c, "forwarder", "nowrap"), m("forwarder"))}
+          ${cell("ATA", fmtDate(per(c, s, "ata_date")), cls(c, "depot_out_from", "mono nowrap"), m("depot_out_from"))}
+          ${cell("Carrier", per(c, s, "carrier"), cls(c, "carrier", ""), m("carrier"))}
           ${first ? countCell(s, multi, open) : blank("Count")}
           ${cell("Container No", c && c.container_no, "mono")}
-          ${cell("Type", c && c.container_type)}
-          ${cell("Seal", c && c.seal_no, "mono")}
-          ${cell("Vessel", per(c, s, "vessel_name"), cls(c, "vessel_name", "nowrap"))}
+          ${cell("Type", c && c.container_type, m("container_type"))}
+          ${cell("Seal", c && c.seal_no, "mono", m("seal_no"))}
+          ${cell("Vessel", per(c, s, "vessel_name"), cls(c, "vessel_name", "nowrap"), m("vessel_name"))}
           ${cell("BL", s.bl_number, "mono ship")}
-          ${cell("File No", s.tms_file_no, "mono ship")}
+          ${cell("File No", c && (open || !multi) ? c.tms_file_no : s.tms_file_no, "mono")}
           ${tmsCell(s, c, i)}
-          ${first ? filesCell(s) : blank("Files")}
-          ${cell("Depot Out From", fmtDate(per(c, s, "depot_out_from")), cls(c, "depot_out_from", "mono nowrap"))}
-          ${cell("VGM Closing", fmtDate(per(c, s, "vgm_closing_date")), cls(c, "vgm_closing_date", "mono nowrap"))}
-          ${cell("Depot Out", c ? c.depot_out : s.depot_out, c && c.depot_out_own ? "mono nowrap" : "mono ship nowrap")}
-          ${cell("Out Ref", per(c, s, "depot_out_reference"), cls(c, "depot_out_reference", "nowrap"))}
-          ${cell("Out Booked", fmtDate(per(c, s, "depot_out_date")), cls(c, "depot_out_date", "mono nowrap"))}
-          ${cell("Depot In", c ? c.depot_in : s.depot_in, c && c.depot_in_own ? "mono nowrap" : "mono ship nowrap")}
-          ${cell("In Ref", c ? c.depot_in_reference : s.depot_in_reference, c && c.depot_in_reference_own ? "nowrap" : "ship nowrap")}
-          ${cell("In Booked", fmtDate(per(c, s, "depot_in_date")), cls(c, "depot_in_date", "mono nowrap"))}
-          ${cell("Goods", c && c.goods, "mono nowrap")}
-          ${cell("Qty", c && c.qty, "num")}
-          ${cell("Weight", c && c.gross_weight, "num")}
-          ${cell("Remarks", per(c, s, "remarks"), cls(c, "remarks", "nowrap"))}
+          ${filesCell(s, c, first, multi && open)}
+          ${cell("Depot Out From", fmtDate(per(c, s, "depot_out_from")), cls(c, "depot_out_from", "mono nowrap"), m("depot_out_from"))}
+          ${cell("VGM Closing", fmtDate(per(c, s, "vgm_closing_date")), cls(c, "vgm_closing_date", "mono nowrap"), m("vgm_closing_date"))}
+          ${cell("Depot Out", c ? c.depot_out : s.depot_out, c && c.depot_out_own ? "mono nowrap" : "mono ship nowrap", m("depot_out_address"))}
+          ${cell("Out Ref", per(c, s, "depot_out_reference"), cls(c, "depot_out_reference", "nowrap"), m("depot_out_reference"))}
+          ${cell("Out Booked", fmtDate(per(c, s, "depot_out_date")), cls(c, "depot_out_date", "mono nowrap"), m("depot_out_date"))}
+          ${cell("Depot In", c ? c.depot_in : s.depot_in, c && c.depot_in_own ? "mono nowrap" : "mono ship nowrap", m("depot_in_address"))}
+          ${cell("In Ref", c ? c.depot_in_reference : s.depot_in_reference, c && c.depot_in_reference_own ? "nowrap" : "ship nowrap", m("depot_in_reference"))}
+          ${cell("In Booked", fmtDate(per(c, s, "depot_in_date")), cls(c, "depot_in_date", "mono nowrap"), m("depot_in_date"))}
+          ${cell("Goods", c && c.goods, "mono nowrap", m("goods"))}
+          ${cell("Qty", c && c.qty, "num", m("qty"))}
+          ${cell("Weight", c && c.gross_weight, "num", m("gross_weight"))}
+          ${cell("Remarks", per(c, s, "remarks"), cls(c, "remarks", "nowrap"), m("remarks"))}
           ${first ? statusCell(s) : '<td class="status-col blank" data-label="Status"></td>'}
           ${first ? videoCell(s) : '<td class="video-col blank" data-label="Video"></td>'}
         </tr>`;
@@ -344,6 +386,33 @@
     targets.forEach(s => e.target.checked ? selected.add(s.id) : selected.delete(s.id));
     render();
   });
+  // Shortcuts: double-click a row = select / unselect its shipment; Space = Preview of what is selected.
+  $("rows").addEventListener("dblclick", e => {
+    if (e.target.closest("button, a, input, select, textarea, label, [data-note], [data-attach], [data-toggle], [data-video]")) return;
+    const tr = e.target.closest("tr[data-sid]");
+    if (!tr) return;
+    const id = +tr.dataset.sid;
+    const s = shipments.find(x => x.id === id);
+    if (!s || !s.selectable) return;
+    selected.has(id) ? selected.delete(id) : selected.add(id);
+    const sel = window.getSelection && window.getSelection();
+    if (sel) sel.removeAllRanges();                       // a double-click also highlights the word under it
+    render();
+  });
+  // Keys (only when nothing is being typed and no dialog is open): Space = Preview, E = Edit, A = Attach (one
+  // selected shipment)
+  document.addEventListener("keydown", e => {
+    if (e.ctrlKey || e.altKey || e.metaKey || e.repeat) return;
+    const key = e.key === " " ? "space" : (e.key || "").toLowerCase();
+    if (!["space", "e", "a"].includes(key)) return;
+    if (e.target.closest("input, textarea, select, button, [contenteditable]")) return;   // typing / a focused button
+    if (document.querySelector('[id$="-overlay"].open')) return;                         // a dialog is already open
+    if (!selected.size) return;
+    if (key === "space" && !$("preview-btn").disabled) { e.preventDefault(); $("preview-btn").click(); }
+    else if (key === "e" && !$("edit-btn").disabled) { e.preventDefault(); $("edit-btn").click(); }
+    else if (key === "a" && selected.size === 1) { e.preventDefault(); openAttach([...selected][0]); }
+  });
+
   // a search asks the server (every month), a moment after the user stops typing
   let searchTimer = null;
   $("search-input").addEventListener("input", () => { clearTimeout(searchTimer); searchTimer = setTimeout(reload, 300); });
@@ -355,7 +424,7 @@
   $("create-btn").addEventListener("click", async () => {
     const picked = shipments.filter(s => selected.has(s.id));
     if (!picked.length) return;
-    const containers = picked.reduce((a, s) => a + s.containers.length, 0);
+    const containers = picked.reduce((a, s) => a + openContainers(s).length, 0);
     const what = `<strong>${picked.length}</strong> shipment${picked.length === 1 ? "" : "s"} (${containers} container${containers === 1 ? "" : "s"})`;
     const ok = await confirmDialog(
       "Create in TMS?",
@@ -409,15 +478,58 @@
 
   const attachShipment = () => shipments.find(x => x.id === attachSid);
 
+  const scopeTag = f => `<span class="ascope${f.containers && f.containers.length ? " own" : ""}" title="${
+    f.containers && f.containers.length ? "Only for these containers' orders" : "For every order of the shipment"}">${
+    esc(f.containers && f.containers.length ? f.containers.join(", ") : "All")}</span>`;
+
   function renderAttach() {
     const s = attachShipment();
     if (!s) { closeAttach(); return; }
     $("attach-title").textContent = `Attach documents — ${s.itos_no}`;
+    const open = openContainers(s);
+    if (s.selectable && attachScope === undefined) {
+      // 1. All or Separate?
+      $("attach-sub").textContent = "Who are the documents for?";
+      $("attach-bar").innerHTML = "";
+      $("attach-grid").innerHTML = `<div class="scope-step">
+        <button type="button" class="scope-opt" data-scope="all"><b>All</b>
+          <small>The whole shipment — attached to every order, also of containers created later.</small></button>
+        <button type="button" class="scope-opt" data-scope="sep"><b>Separate</b>
+          <small>Only the containers you choose (for example their customs) — attached to those orders only.</small></button>
+        ${s.files.length ? `<div class="scope-files"><h4>Attached now</h4>${s.files.map(f => `<div class="afile${f.missing ? " missing" : ""}">
+            <span class="aname-static" title="${esc(f.name)}">${esc(f.doc_type)} · ${esc(f.name)}</span>${scopeTag(f)}
+            <button type="button" class="ax" data-remove="${f.id}" title="Remove" aria-label="Remove ${esc(f.name)}">✕</button></div>`).join("")}</div>` : ""}
+      </div>`;
+      return;
+    }
+    if (s.selectable && attachScope === "choose") {
+      // 2. Separate: which containers (only the ones not created yet)
+      $("attach-sub").textContent = "Tick the containers these documents belong to, then Next.";
+      $("attach-bar").innerHTML = "";
+      $("attach-grid").innerHTML = `<div class="scope-step">
+        <div class="scope-list">${open.map(c => `<label class="scope-c">
+            <input type="checkbox" data-scope-c="${esc(c.container_no)}" ${attachPick.has(c.container_no) ? "checked" : ""} />
+            <span class="mono">${esc(c.container_no)}</span><small>${esc(c.container_type || "")}</small></label>`).join("")}</div>
+        ${s.containers.length > open.length ? `<div class="scope-hint">${s.containers.length - open.length} container(s) already created in TMS are not listed.</div>` : ""}
+        <div class="scope-actions">
+          <button type="button" class="btn btn-ghost" data-scope-back>Back</button>
+          <button type="button" class="btn btn-primary" data-scope-next ${attachPick.size ? "" : "disabled"}>Next (${attachPick.size})</button>
+        </div></div>`;
+      return;
+    }
+    // 3. the drop boxes, for the chosen scope
+    const scope = Array.isArray(attachScope) ? attachScope : null;
     $("attach-sub").textContent = s.selectable
       ? "Drop each document in the box of its type, or click a box to choose files. A box can hold several files."
       : "This shipment is already queued or created — its documents can no longer be changed.";
+    const bar = s.selectable && open.length > 1 ? `<div class="scope-bar">Adding for: <b>${
+      scope ? esc(scope.join(", ")) : "All containers"}</b> <button type="button" class="scope-change" data-scope-change>Change</button></div>` : "";
+    $("attach-bar").innerHTML = bar;
+    // the files of THIS scope only: All -> the shipment's All files; Separate -> the files of those containers
+    const inScope = f => !s.selectable ? true : scope ? (f.containers || []).some(n => scope.includes(n))
+      : !(f.containers || []).length;
     $("attach-grid").innerHTML = docTypes.map(t => {
-      const fs = s.files.filter(f => f.doc_type === t.id);
+      const fs = s.files.filter(f => f.doc_type === t.id && inScope(f));
       return `<section class="attach-type" data-type="${esc(t.id)}">
         <h3>${esc(t.label)} <span>${fs.length || ""}</span></h3>
         <div class="attach-zone${s.selectable ? " editable" : ""}" data-zone="${esc(t.id)}">
@@ -432,7 +544,19 @@
     }).join("");
   }
 
-  function openAttach(sid) { attachSid = sid; notice($("attach-error"), "", ""); renderAttach(); $("attach-overlay").classList.add("open"); }
+  function openAttach(sid, containerNo) {
+    attachSid = sid;
+    const s = shipments.find(x => x.id === sid);
+    attachPick.clear();
+    if (containerNo && s && s.selectable && openContainers(s).some(c => c.container_no === containerNo)) {
+      attachScope = [containerNo];                     // a container row's files: straight to that container
+      attachPick.add(containerNo);
+    } else {
+      // only a shipment with more than one container still to create is asked All / Separate
+      attachScope = s && s.selectable && openContainers(s).length > 1 ? undefined : null;
+    }
+    notice($("attach-error"), "", ""); renderAttach(); $("attach-overlay").classList.add("open");
+  }
   function closeAttach() { attachSid = null; $("attach-overlay").classList.remove("open"); }
 
   async function uploadFiles(sid, docType, files) {
@@ -444,6 +568,7 @@
       const form = new FormData();
       form.append("file", file);
       form.append("doc_type", docType);
+      form.append("containers", Array.isArray(attachScope) ? attachScope.join(",") : "");     // empty = All
       try {
         const res = await fetch(`${base}/shipments/${sid}/files`, {
           method: "POST", headers: { Authorization: "Bearer " + Auth.token }, body: form });
@@ -479,6 +604,27 @@
   });
 
   let browseType = null;
+  $("attach-bar").addEventListener("click", e => {
+    if (e.target.closest("[data-scope-change]")) { attachScope = undefined; renderAttach(); }
+  });
+  $("attach-grid").addEventListener("change", e => {
+    const c = e.target.closest("[data-scope-c]");
+    if (!c) return;
+    if (c.checked) attachPick.add(c.dataset.scopeC); else attachPick.delete(c.dataset.scopeC);
+    const next = $("attach-grid").querySelector("[data-scope-next]");
+    if (next) { next.disabled = !attachPick.size; next.textContent = `Next (${attachPick.size})`; }
+  });
+  $("attach-grid").addEventListener("click", e => {
+    const pick = e.target.closest("[data-scope]");
+    if (pick) { attachScope = pick.dataset.scope === "all" ? null : "choose"; renderAttach(); return; }
+    if (e.target.closest("[data-scope-back]")) { attachScope = undefined; renderAttach(); return; }
+    if (e.target.closest("[data-scope-next]")) {
+      const s = attachShipment();
+      attachScope = s ? s.containers.map(c => c.container_no).filter(n => attachPick.has(n)) : [...attachPick];
+      renderAttach(); return;
+    }
+    if (e.target.closest("[data-scope-change]")) { attachScope = undefined; renderAttach(); }
+  });
   $("attach-grid").addEventListener("click", async e => {
     const dl = e.target.closest("[data-download]");
     const rm = e.target.closest("[data-remove]");
@@ -541,30 +687,68 @@
       ...(netCol ? [pvVal(c.net_weight)] : []), ...(adrCol ? [pvVal(c.adr_description)] : []), ...(d2Col ? [pvVal(c.description2)] : [])]);
     // several containers: a drawer after Goods with every container's own no. / seal and whatever differs
     const pc = p.per_container;
-    const drawer = pc ? `<details class="pv-drawer">
+    const drawer = pc ? `<details class="pv-drawer" ${pc.depots_differ ? "open" : ""}>
         <summary>Per container (${pc.rows.length})${pc.columns.length > 2
           ? ` — ${pc.columns.length - 2} value${pc.columns.length === 3 ? "" : "s"} differ: ${esc(pc.columns.slice(2).join(", "))}`
           : " — only the container no. and seal differ"}</summary>
         <div class="pv-scroll"><table class="pv-grid-table">
           <thead><tr><th>#</th>${pc.columns.map(c => `<th>${esc(c)}</th>`).join("")}</tr></thead>
           <tbody>${pc.rows.map((r, i) => `<tr><td class="num">${i + 1}${i === 0 ? '<span class="pv-first">first</span>' : ""}</td>${
-            r.cells.map(c => `<td class="${c.differs ? "pv-differs" : ""}">${pvVal(c.value)}</td>`).join("")}</tr>`).join("")}</tbody>
+            r.cells.map(c => `<td class="${c.differs ? "pv-differs" : ""}${c.warn ? " pv-warn" : ""}" ${c.note ? `title="${esc(c.note)}"` : ""}>${
+              pvVal(c.value)}${c.warn ? ' <span class="pv-warn-mark" aria-label="default address">⚠</span>' : ""}</td>`).join("")}</tr>`).join("")}</tbody>
         </table></div>
         <div class="pv-legend"><span class="pv-differs-chip">highlighted</span> = corrected on that container's order after the copy</div>
       </details>` : "";
-    return `<section class="pv-ship">
-      <h3>${esc(p.shipment)} <span class="pv-count">${p.containers_count} container${p.containers_count === 1 ? "" : "s"}</span></h3>
+    const n = p.containers_count;
+    const firstTag = p.first_container ? ` <small class="pv-first-of">first order · ${esc(p.first_container)}</small>` : "";
+    return `<section class="pv-ship" data-sid="${p.shipment_id}">
+      <h3>${esc(p.shipment)} <span class="pv-count">${n} container${n === 1 ? "" : "s"} in this batch</span></h3>
+      ${pvPicker(p)}
       ${p.problems && p.problems.length ? `<div class="notice warn show">Cannot be created yet: ${esc(p.problems.join("; "))}</div>` : ""}
       <div class="pv-cols">
-        ${pvTable("General", p.general.map(g => pvRow(g.label, g.value && g.value.startsWith("per container")
+        ${pvTable("General" + firstTag, p.general.map(g => pvRow(g.label, g.value && g.value.startsWith("per container")
           ? `<span class="pv-per">${esc(g.value)}</span>` : pvVal(g.value))))}
-        <div>${pvGrid("Lines", ["Action", "Address No.", "Order Line Ref 1", "Booked From", "Booked Until"], lines)}
+        <div>${pvGrid("Lines" + firstTag, ["Action", "Address No.", "Order Line Ref 1", "Booked From", "Booked Until"], lines)}
+          ${pc && pc.depots_differ ? '<div class="pv-depot-hint">Some containers have another depot — see their Depot Out / Depot In in the container table below.</div>' : ""}
           ${pvGrid("Goods", ["Good No.", "Quantity", "Gross Weight", ...(netCol ? ["Net Weight"] : []),
             ...(adrCol ? ["ADR Description"] : []), ...(d2Col ? ["Description 2"] : [])], cargo)}
           ${pvTable("Remarks", [pvRow("Remarks", pvVal(p.remarks))])}</div>
       </div>
       ${drawer}
+      ${pvFiles(p)}
+      <div class="pv-actions">
+        <span class="pv-actions-note" data-pv-note="${p.shipment_id}"></span>
+        <button type="button" class="btn btn-primary" data-pv-create="${p.shipment_id}"
+          ${n && !(p.problems || []).length && me.tms_login && flowReady ? "" : "disabled"}>${
+          createEnabled ? "Create" : "Dry run"} ${n} container${n === 1 ? "" : "s"}</button>
+      </div>
     </section>`;
+  }
+
+  // The BL's containers: tick the ones to create now (a batch). Created ones show their TMS No. / File No.
+  function pvPicker(p) {
+    const cs = p.containers || [];
+    if (cs.length < 2) return "";
+    const open = cs.filter(c => !c.created).length;
+    return `<div class="pv-pick" data-pick-sid="${p.shipment_id}">
+      <div class="pv-pick-head"><b>Containers to create</b>
+        <small>${open} of ${cs.length} not created yet — tick the ones to create now; they share one File No.</small>
+        ${open > 1 ? `<button type="button" class="pv-pick-all" data-pick-all="${p.shipment_id}">All open</button>` : ""}</div>
+      <div class="pv-pick-list">${cs.map(c => c.created
+        ? `<div class="pv-pick-opt done" title="Already created in TMS"><span class="pv-tick">✓</span>
+             <span class="mono">${esc(c.container_no)}</span>
+             <small>TMS ${esc(c.tms_order_no)}${c.tms_file_no ? ` · File ${esc(c.tms_file_no)}` : ""}</small></div>`
+        : `<label class="pv-pick-opt"><input type="checkbox" data-pick="${esc(c.container_no)}" ${c.chosen ? "checked" : ""} />
+             <span class="mono">${esc(c.container_no)}</span>
+             <small>${esc(c.container_type)}${c.own_files ? ` · 📎 ${c.own_files} own file${c.own_files === 1 ? "" : "s"}` : ""}</small></label>`).join("")}
+      </div></div>`;
+  }
+  // The documents this batch attaches: "All" ones on every order, a container's own only on its order
+  function pvFiles(p) {
+    const fs = p.files || [];
+    if (!fs.length) return "";
+    return pvTable("Documents", fs.map(f => pvRow(f.doc_type, `${esc(f.name)} <span class="pv-scope">${
+      f.containers.length ? "only " + esc(f.containers.join(", ")) : "all orders"}</span>`)));
   }
   // ── Edit: customer no. / trade lane of the selected shipments ──
   const OTHER = "__other", KEEP = "__keep";
@@ -608,7 +792,11 @@
       <div class="route-typed" id="route-typed">
         <label>Customer no.<input type="text" id="route-customer" maxlength="60" class="mono" placeholder="K0014043" value="${esc(known < 0 ? curC : "")}" /></label>
         <label>Trade lane<input type="text" id="route-lane" maxlength="60" class="mono" placeholder="TLVMT25-100245" value="${esc(known < 0 ? curL : "")}" /></label>
-      </div>`;
+      </div>
+      ${picked.length === 1 && editable.length === 1 ? `<button type="button" class="route-editall" id="route-editall">
+        <b>✎ Edit all values</b><small>dates, depots, goods, quantities … when the source is not up to date yet</small></button>` : ""}`;
+    const ea = $("route-editall");
+    if (ea) ea.addEventListener("click", () => { closeRoute(); openEditAll(editable[0].id); });
     const sync = () => {
       const other = ($("route-body").querySelector('input[name="route-pick"]:checked') || {}).value === OTHER;
       $("route-typed").classList.toggle("off", !other);
@@ -654,6 +842,119 @@
       $("route-reset").disabled = false;
     }
   }
+  // ── Edit all: the shipment's and its containers' values, typed by a user (kept over later syncs) ──
+  let editSid = null;
+  function closeEditAll() { editSid = null; $("editall-overlay").classList.remove("open"); }
+  const edNote = e => e && e.source ? `<span class="ed-note" title="${esc(`Typed by ${e.by || "a user"}`)}">Source: ${esc(e.source)}</span>` : "";
+  async function openEditAll(sid) {
+    editSid = sid;
+    notice($("editall-error"), "", "");
+    $("editall-body").innerHTML = '<div class="pv-loading">Loading…</div>';
+    $("editall-overlay").classList.add("open");
+    let f;
+    try { f = await api(`${base}/shipments/${sid}/edit`); }
+    catch (e) { $("editall-body").innerHTML = ""; notice($("editall-error"), "err", esc(e.message)); return; }
+    if (editSid !== sid) return;
+    $("editall-title").textContent = `Edit all values — ${f.shipment}`;
+    const ro = !f.editable;
+    // the depot (Lines) columns stay folded unless a container already has a depot value of its own
+    const isMore = x => x.column.startsWith("depot_");
+    const moreOpen = f.containers.some(c => f.container_fields.some(x => isMore(x) && (c.values[x.column] || c.edited[x.column])));
+    if (ro) notice($("editall-error"), "warn", "This shipment is queued, running or fully created — it can no longer be edited.");
+    const input = (col, kind, val, extra = "") => `<input type="text" data-col="${esc(col)}" data-kind="${esc(kind)}" data-orig="${esc(val)}" value="${esc(val)}"
+      ${kind === "date" ? 'inputmode="numeric" maxlength="10"' : ""}
+      class="${kind === "date" || kind === "number" || kind === "upper" ? "mono" : ""}" ${kind === "date" && !/placeholder=/.test(extra) ? 'placeholder="dd/mm/yyyy"' : ""}
+      ${ro ? "disabled" : ""} ${extra} />`;
+    $("editall-body").innerHTML = `
+      <div class="ea-sec">Shipment <small>used by every container still to create</small></div>
+      <div class="ea-grid">${f.shipment_fields.map(x => `<label class="ea-field${x.edited ? " edited" : ""}">
+          <span>${esc(x.label)}</span>${input(x.column, x.kind, x.value)}${edNote(x.edited)}</label>`).join("")}</div>
+      <div class="ea-sec">Containers <small>a value typed here is for that container only; an empty field uses the shipment's
+        value above (shown greyed) · container numbers cannot be changed · created containers are locked</small></div>
+      <button type="button" class="ea-more-btn" id="ea-more">${moreOpen ? "Hide the depot columns ◂" : "More: depot (Lines) columns ▸"}</button>
+      <div class="pv-scroll"><table class="pv-grid-table ea-table${moreOpen ? " show-more" : ""}" id="ea-table">
+        <thead><tr><th>Container No.</th>${f.container_fields.map(x => `<th class="${isMore(x) ? "ea-more" : ""}">${esc(x.label)}</th>`).join("")}</tr></thead>
+        <tbody>${f.containers.map(c => `<tr data-cno="${esc(c.container_no)}" class="${c.created ? "ea-done" : ""}">
+          <td class="mono">${esc(c.container_no)}${c.created ? `<div class="ea-tms">TMS ${esc(c.tms_order_no)}</div>` : ""}</td>
+          ${f.container_fields.map(x => `<td class="${c.edited[x.column] ? "edited" : ""}${isMore(x) ? " ea-more" : ""}">${
+            c.created ? `<span class="mono">${esc(c.values[x.column] || "—")}</span>`
+                      : input(x.column, x.kind, c.values[x.column] || "", [
+                          c.edited[x.column] && c.edited[x.column].source ? `title="${esc("Source: " + c.edited[x.column].source)}"` : "",
+                          x.inherits ? `data-inherits="${esc(x.inherits)}" placeholder="${esc(x.inherits)}"` : ""].join(" "))}</td>`).join("")}
+        </tr>`).join("")}</tbody></table></div>`;
+    $("editall-save").disabled = ro;
+    $("editall-reset").disabled = ro || !f.has_edits;
+    $("ea-more").addEventListener("click", () => {
+      const open = $("ea-table").classList.toggle("show-more");
+      $("ea-more").textContent = open ? "Hide the depot columns ◂" : "More: depot (Lines) columns ▸";
+    });
+    // In Booked follows Out Booked (they are the same date) until someone types In Booked itself
+    const link = scope => {
+      const outB = scope.querySelector('input[data-col="depot_out_date"]');
+      const inB = scope.querySelector('input[data-col="depot_in_date"]');
+      if (!outB || !inB) return;
+      let follows = !inB.value || inB.value === outB.value;
+      inB.addEventListener("datefmt", () => { follows = inB.value === outB.value; });
+      outB.addEventListener("datefmt", () => { if (follows) inB.value = outB.value; });
+    };
+    link($("editall-body").querySelector(".ea-grid"));
+    $("editall-body").querySelectorAll("tr[data-cno]").forEach(link);
+  }
+  async function saveEditAll(reset) {
+    const sid = editSid;
+    if (!sid) return;
+    let body = { reset: true };
+    if (!reset) {
+      body = { shipment: {}, containers: {} };
+      $("editall-body").querySelectorAll(".ea-grid input[data-col]").forEach(i => {
+        if (i.value.trim() !== i.dataset.orig.trim()) body.shipment[i.dataset.col] = i.value.trim();
+      });
+      $("editall-body").querySelectorAll("tr[data-cno]").forEach(tr => {
+        const ch = {};
+        tr.querySelectorAll("input[data-col]").forEach(i => { if (i.value.trim() !== i.dataset.orig.trim()) ch[i.dataset.col] = i.value.trim(); });
+        if (Object.keys(ch).length) body.containers[tr.dataset.cno] = ch;
+      });
+      if (!Object.keys(body.shipment).length && !Object.keys(body.containers).length) { closeEditAll(); return; }
+    } else {
+      const ok = await confirmDialog("Reset to source?", "Every value typed for this shipment is forgotten and the source's values are used again.", "Reset");
+      if (!ok) return;
+    }
+    $("editall-save").disabled = $("editall-reset").disabled = true;
+    try {
+      const r = await api(`${base}/shipments/${sid}/edit`, { method: "POST", body });
+      closeEditAll();
+      const left = r.problems && r.problems.length
+        ? ` <div>Still needed before Create: ${esc(r.problems.join("; "))}</div>` : " Check with Preview, then Create.";
+      flash($("notice"), r.problems && r.problems.length ? "warn" : "ok",
+        (reset ? `Back to the source's values (${r.changed}).` : `Saved ${r.changed} value${r.changed === 1 ? "" : "s"}.`) + left,
+        r.problems && r.problems.length ? 15000 : 8000);
+      await refresh();
+    } catch (e) {
+      notice($("editall-error"), "err", esc(e.message));
+      $("editall-save").disabled = false;
+      $("editall-reset").disabled = false;
+    }
+  }
+  // a date field: digits only, the slashes come by themselves (22 -> 22/, 2212 -> 22/12/, 22122026 -> 22/12/2026)
+  $("editall-body").addEventListener("input", e => {
+    const i = e.target.closest('input[data-kind="date"]');
+    if (!i) return;
+    const deleting = (e.inputType || "").startsWith("delete");
+    const d = i.value.replace(/\D/g, "").slice(0, 8);
+    let v = d;
+    if (d.length >= 2) v = d.slice(0, 2) + "/" + d.slice(2);
+    if (d.length >= 4) v = d.slice(0, 2) + "/" + d.slice(2, 4) + "/" + d.slice(4);
+    if (deleting && v.endsWith("/")) v = v.slice(0, -1);     // Backspace removes the slash, it does not come back
+    i.value = v;
+    i.dispatchEvent(new Event("datefmt"));                    // the formatted value is ready (In Booked follows it)
+  });
+  $("editall-close").addEventListener("click", closeEditAll);
+  $("editall-cancel").addEventListener("click", closeEditAll);
+  $("editall-save").addEventListener("click", () => saveEditAll(false));
+  $("editall-reset").addEventListener("click", () => saveEditAll(true));
+  $("editall-overlay").addEventListener("click", e => { if (e.target.id === "editall-overlay") closeEditAll(); });
+  document.addEventListener("keydown", e => { if (e.key === "Escape" && editSid) closeEditAll(); });
+
   // ── Columns: a user hides the columns this client doesn't use (kept in this browser, per client) ──
   const COLS_KEY = `${flowSlug}-hidden-cols:${clientSlug}`;
   const hiddenCols = new Set((() => { try { return JSON.parse(localStorage.getItem(COLS_KEY) || "[]"); } catch { return []; } })());
@@ -697,14 +998,22 @@
   document.addEventListener("keydown", e => { if (e.key === "Escape") closeRoute(); });
 
   function closePreview() { $("preview-overlay").classList.remove("open"); }
+  const pvPick = new Map();             // shipment id -> the container numbers ticked in Preview (the batch)
+  const pvSection = sid => $("preview-body").querySelector(`section.pv-ship[data-sid="${sid}"]`);
+  function takePicks(previews) {
+    previews.forEach(p => { if (p.shipment_id && p.containers)
+      pvPick.set(p.shipment_id, p.containers.filter(c => c.chosen).map(c => c.container_no)); });
+  }
   $("preview-btn").addEventListener("click", async () => {
     const ids = shipments.filter(s => selected.has(s.id)).map(s => s.id);
     if (!ids.length) return;
+    pvPick.clear();
     $("preview-body").innerHTML = '<div class="pv-loading">Building the preview…</div>';
     $("preview-title").textContent = `Preview — ${ids.length} shipment${ids.length === 1 ? "" : "s"}`;
     $("preview-overlay").classList.add("open");
     try {
       const r = await api(`${base}/preview`, { method: "POST", body: { shipment_ids: ids } });
+      takePicks(r.previews);
       $("preview-body").innerHTML = r.previews.map(previewHtml).join("") +
         (r.more ? `<div class="pv-note">… and ${r.more} more — preview at most 20 at a time.</div>` : "");
       // one shipment: its container drawer starts open
@@ -712,6 +1021,84 @@
     } catch (e) {
       $("preview-body").innerHTML = `<div class="notice err show">${esc(e.message)}</div>`;
     }
+  });
+  // A tick changed: the preview of that shipment is built again for exactly the ticked containers
+  let pvSeq = 0;
+  async function repreview(sid) {
+    const nos = pvPick.get(sid) || [];
+    const sec = pvSection(sid);
+    if (!sec) return;
+    const btn = sec.querySelector("[data-pv-create]");
+    if (!nos.length) {
+      if (btn) { btn.disabled = true; btn.textContent = "Tick at least one container"; }
+      return;
+    }
+    if (btn) btn.disabled = true;
+    const seq = ++pvSeq;
+    sec.classList.add("pv-busy");
+    try {
+      const r = await api(`${base}/preview`, { method: "POST", body: { shipment_ids: [sid], containers: { [sid]: nos } } });
+      if (seq !== pvSeq || !r.previews.length) return;          // a newer tick is on its way
+      const drawer = sec.querySelector("details.pv-drawer");
+      const wasOpen = !!(drawer && drawer.open);
+      sec.outerHTML = previewHtml(r.previews[0]);
+      const now = pvSection(sid);
+      const d2 = now && now.querySelector("details.pv-drawer");
+      if (wasOpen && d2) d2.open = true;
+    } catch (e) {
+      sec.classList.remove("pv-busy");
+      const note = sec.querySelector("[data-pv-note]");
+      if (note) note.textContent = e.message;
+    }
+  }
+  $("preview-body").addEventListener("change", e => {
+    const box = e.target.closest("[data-pick]");
+    if (!box) return;
+    const wrap = box.closest("[data-pick-sid]");
+    const sid = +wrap.dataset.pickSid;
+    pvPick.set(sid, [...wrap.querySelectorAll("[data-pick]:checked")].map(b => b.dataset.pick));
+    repreview(sid);
+  });
+  $("preview-body").addEventListener("click", async e => {
+    const all = e.target.closest("[data-pick-all]");
+    if (all) {
+      const sid = +all.dataset.pickAll;
+      const wrap = all.closest("[data-pick-sid]");
+      wrap.querySelectorAll("[data-pick]").forEach(b => { b.checked = true; });
+      pvPick.set(sid, [...wrap.querySelectorAll("[data-pick]")].map(b => b.dataset.pick));
+      repreview(sid);
+      return;
+    }
+    const go = e.target.closest("[data-pv-create]");
+    if (!go || go.disabled) return;
+    const sid = +go.dataset.pvCreate;
+    const s = shipments.find(x => x.id === sid);
+    const nos = pvPick.get(sid) || [];
+    if (!nos.length) return;
+    const ok = await confirmDialog(
+      "Create in TMS?",
+      `Create <strong>${nos.length}</strong> container${nos.length === 1 ? "" : "s"} of <strong>${esc(s ? s.itos_no : "")}</strong> in TMS` +
+      ` (${esc(nos.join(", "))}). They get one File No. together; the other containers stay to be created later.` +
+      (createEnabled ? "" : " <strong>Dry-run mode</strong>: nothing is created."),
+      createEnabled ? "Create" : "Run dry run");
+    if (!ok) return;
+    go.disabled = true;
+    const showNote = html => { const sec = pvSection(sid); const n = sec && sec.querySelector("[data-pv-note]"); if (n) n.innerHTML = html; };
+    try {
+      const r = await api(`${base}/create`, { method: "POST", body: { shipment_ids: [sid], containers: { [sid]: nos } } });
+      if (r.queued.length) {
+        closePreview();
+        flash($("notice"), "ok", `Queued <strong>${nos.length}</strong> container${nos.length === 1 ? "" : "s"} of ${esc(s ? s.itos_no : "")}. A browser will open shortly.`);
+        selected.delete(sid);
+      } else {
+        showNote("Not queued: " + (r.skipped.map(x => esc(x.reason)).join("; ") || "it could not be queued"));
+        go.disabled = false;
+      }
+    } catch (err) {
+      showNote(esc(err.message));
+      go.disabled = false;
+    }
+    await refresh();
   });
   $("preview-close").addEventListener("click", closePreview);
   $("preview-overlay").addEventListener("click", e => { if (e.target.id === "preview-overlay") closePreview(); });
@@ -742,7 +1129,7 @@
     const tg = e.target.closest("[data-toggle]");
     const vd = e.target.closest("[data-video]");
     if (vd) openVideo(+vd.dataset.video);
-    else if (at) openAttach(+at.dataset.attach);
+    else if (at) openAttach(+at.dataset.attach, at.dataset.attachC || null);
     else if (tg) {
       const id = +tg.dataset.toggle;
       if (expanded.has(id)) expanded.delete(id); else expanded.add(id);

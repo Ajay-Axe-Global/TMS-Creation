@@ -41,11 +41,25 @@ def exists(sf: ShipmentFile) -> bool:
     return absolute_path(sf).is_file()
 
 
-def save_upload(session, shipment, upload, user_id: int, doc_type: str) -> ShipmentFile:
+def save_upload(session, shipment, upload, user_id: int, doc_type: str, container_nos=None) -> ShipmentFile:
     """Store `upload` (a werkzeug FileStorage) as one more document of `doc_type` on the shipment. Commits.
+    container_nos: None / [] = the whole shipment ("All"); a list = only those containers ("Separate") — each must be
+    a container of this shipment that has no TMS order yet.
     Raises FileRejected for an unknown type, a bad file type, an empty file or one that is too big."""
     if doc_type not in DOC_TYPE_IDS:
         raise FileRejected("Unknown document type.")
+    scope = None
+    if container_nos:
+        open_nos = {c.container_no.upper(): c.container_no for c in shipment.containers if not c.tms_order_no}
+        done_nos = {c.container_no.upper() for c in shipment.containers if c.tms_order_no}
+        scope = []
+        for n in dict.fromkeys(str(x).strip().upper() for x in container_nos if str(x).strip()):
+            if n in done_nos:
+                raise FileRejected(f"Container {n} is already created in TMS — a file can no longer be added to it.")
+            if n not in open_nos:
+                raise FileRejected(f"Container {n} is not one of this shipment's containers.")
+            scope.append(open_nos[n])
+        scope = scope or None
     original = (upload.filename or "").strip()
     ext = Path(original).suffix.lower()
     if not original or ext not in ALLOWED_EXTENSIONS:
@@ -61,7 +75,7 @@ def save_upload(session, shipment, upload, user_id: int, doc_type: str) -> Shipm
         raise FileRejected("The file is empty." if size == 0 else
                            f"The file is too big (limit {MAX_BYTES // (1024 * 1024)} MB).")
     sf = ShipmentFile(shipment_id=shipment.id, doc_type=doc_type, original_name=original,
-                      stored_path=relative.as_posix(), size=size, uploaded_by=user_id)
+                      stored_path=relative.as_posix(), size=size, uploaded_by=user_id, container_nos=scope)
     session.add(sf)
     session.commit()
     return sf

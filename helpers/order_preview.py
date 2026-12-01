@@ -25,19 +25,11 @@ PER_CONTAINER_TEXT = "per container — see the container table"
 
 def _diff_columns(d: dict, containers: list) -> list[tuple[str, callable, str]]:
     """(label, value of a container, value the first order was filled with) for everything a copy may correct."""
-    lines = {ln["action"]: ln for ln in d.get("lines") or []}
-    out_l, in_l = lines.get("DEPOT OUT") or {}, lines.get("DEPOT IN") or {}
     cargo = (d.get("cargo") or [{}])[0]
     other = d.get("otherLines") or {}
     cols = [(f.label, (lambda c, k=f.key: (c.get("general") or {}).get(k, "")), str(d.get(f.key) or ""))
             for f in catalog.GENERAL if f.key in order_builder.GENERAL_FIELDS and f.key not in order_builder.SAME_ON_ALL_ORDERS]
     cols += [
-        ("Depot Out address no.", lambda c: c.get("depotOutNo"), out_l.get("addressNo")),
-        ("Depot Out ref", lambda c: c.get("depotOutRef"), out_l.get("ref1")),
-        ("Depot Out booked", lambda c: c.get("depotOutDate"), out_l.get("bookedFrom")),
-        ("Depot In address no.", lambda c: c.get("depotInNo"), in_l.get("addressNo")),
-        ("Depot In ref", lambda c: c.get("depotInRef"), in_l.get("ref1")),
-        ("Depot In booked", lambda c: c.get("depotInDate"), in_l.get("bookedFrom")),
         ("Other rows booked", lambda c: c.get("otherFrom"), other.get("bookedFrom")),
         ("Unload Ref", lambda c: c.get("unloadWhRef"), d.get("unloadWhRef")),
         ("Good No.", lambda c: c.get("goodNo"), cargo.get("goodNo")),
@@ -58,6 +50,35 @@ def _diff_columns(d: dict, containers: list) -> list[tuple[str, callable, str]]:
 _CLEARED = {"ADR Description", "Description 2", "Unload Ref"}   # empty on a copy = emptied there, not "as the first order"
 
 
+def _depot_columns(payload: dict, containers: list) -> list[tuple[str, list[dict]]]:
+    """The container table's depot columns — Out Address, Out Ref, Out Date (and the same for In) — for a depot that
+    differs on some container from the first order's. A depot is compared by the depot itself (its name), not by its
+    TMS address no.: two depots unknown in Admin -> Addresses both show the default 75121. An address cell is "warn"
+    when it is that default."""
+    shipment = payload["shipment"]
+    by_no = {pc["container_no"]: pc for pc in payload["containers"]}
+    out = []
+    for which, side, key in (("out", "Out", "depotOut"), ("in", "In", "depotIn")):
+        rows = []
+        for c in containers:
+            dep = (by_no.get(c["containerNo"]) or {}).get(f"depot_{which}") or shipment.get(f"depot_{which}") or {}
+            no, name = c.get(f"{key}No") or dep.get("address_no") or "", dep.get("name") or ""
+            rows.append({"address": no + (f" ({name})" if name and name != no else ""), "name": name.upper(),
+                         "ref": c.get(f"{key}Ref") or "", "date": c.get(f"{key}Date") or "",
+                         "warn": bool(dep.get("address_default")),
+                         "note": f'"{name}" is not in Admin → Addresses — the default address is used'
+                                 if dep.get("address_default") else ""})
+        first = rows[0]
+        same = lambda r, f: (r["name"] if f == "address" else r[f]) == (first["name"] if f == "address" else first[f])  # noqa: E731
+        if all(same(r, f) for r in rows[1:] for f in ("address", "ref", "date")):
+            continue                                     # this depot is the same on every container: no columns
+        out.append((f"{side} Address", [{"value": r["address"], "differs": not same(r, "address"), "warn": r["warn"],
+                                         "note": r["note"]} for r in rows]))
+        out.append((f"{side} Ref", [{"value": r["ref"], "differs": not same(r, "ref")} for r in rows]))
+        out.append((f"{side} Date", [{"value": r["date"], "differs": not same(r, "date")} for r in rows]))
+    return out
+
+
 def _drawer_cell(label, own, first) -> dict:
     """A copy's value: its own; empty = the first order's (kept), except a column the copy empties."""
     own = "" if own is None else str(own)
@@ -66,13 +87,31 @@ def _drawer_cell(label, own, first) -> dict:
     return {"value": own or first or "", "differs": bool(own) and own != first}
 
 
-def preview(session, client, shipment) -> dict:
-    payload, problems = jobs.build_payload(session, client, shipment)
+def picker(shipment, batch_nos) -> list[dict]:
+    """Every container of the BL for Preview's container list: created ones (with their TMS No. / File No., not
+    choosable), and the rest with whether they are in this batch and how many own ("Separate") documents they have."""
+    own = {}
+    for f in shipment.files:
+        for n in f.container_nos or []:
+            own[str(n).upper()] = own.get(str(n).upper(), 0) + 1
+    return [{"container_no": c.container_no, "container_type": c.container_type or "", "seal_no": c.seal_no or "",
+             "created": bool(c.tms_order_no), "tms_order_no": c.tms_order_no or "", "tms_file_no": c.tms_file_no or "",
+             "chosen": c.container_no in batch_nos, "own_files": own.get(c.container_no.upper(), 0)}
+            for c in shipment.containers]
+
+
+def preview(session, client, shipment, container_nos=None) -> dict:
+    """container_nos: the batch to preview (None = every container that has no TMS order yet)."""
+    payload, problems = jobs.build_payload(session, client, shipment, container_nos)
+    batch_nos = {c["container_no"] for c in payload["containers"]}
+    files = [{"name": f["name"], "doc_type": f["doc_type"], "containers": f.get("containers") or []}
+             for f in payload.get("files") or []]
     flow = flows.load(session, client, payload.get("flow"))
     if flow is None:
         raise order_builder.FlowSpecError(f"There is no TMS order flow for {client.client_name} yet.")
     if not payload["containers"]:
-        return {"shipment": shipment.itos_no or shipment.bl_number, "containers_count": 0,
+        return {"shipment": shipment.itos_no or shipment.bl_number, "shipment_id": shipment.id,
+                "containers": picker(shipment, batch_nos), "files": files, "containers_count": 0,
                 "problems": problems or ["it has no containers"], "general": [], "lines": [], "other_rows": None,
                 "cargo": [], "remarks": "", "per_container": None}
     job = order_builder.build_job(session, payload, [], flow)
@@ -90,16 +129,26 @@ def preview(session, client, shipment) -> dict:
     per_container = None
     if several:
         cols = _diff_columns(d, containers)
+        dcols = _depot_columns(payload, containers)
         per_container = {
-            "columns": ["Container No.", "Seal No.", *[label for label, _g, _f in cols]],
+            "columns": ["Container No.", "Seal No.", *[label for label, _cells in dcols],
+                        *[label for label, _g, _f in cols]],
             "rows": [{"cells": [{"value": c.get("containerNoText") or c["containerNo"], "differs": False},
                                 {"value": c.get("sealNo") or "", "differs": False},
+                                *[cells[i] for _label, cells in dcols],
                                 *[_drawer_cell(label, get(c), first) for label, get, first in cols]]}
-                     for c in containers],
+                     for i, c in enumerate(containers)],
+            "depots_differ": bool(dcols),
         }
+
+    first_no = containers[0]["containerNo"] if containers else ""
 
     return {
         "shipment": shipment.itos_no or shipment.bl_number,
+        "shipment_id": shipment.id,
+        "first_container": first_no if several else "",  # the General / Lines / Goods shown are this order's
+        "containers": picker(shipment, batch_nos),       # the container list to choose the batch from
+        "files": files,                                  # the documents this batch would attach (containers [] = All)
         "containers_count": len(containers),
         "problems": problems,
         "general": general,

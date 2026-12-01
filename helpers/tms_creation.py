@@ -50,6 +50,61 @@ try:
 except ValueError:
     ACTION_TIMEOUT = 15.0
 
+# The quick way of filling (set from inside the page, then read back; what did not take is typed the old way).
+# TMS_FAST_GENERAL=0 / TMS_FAST_LINES=0 go back to typing every field / cell one key at a time.
+FAST_GENERAL = os.environ.get("TMS_FAST_GENERAL", "1") != "0"
+FAST_LINES = os.environ.get("TMS_FAST_LINES", "1") != "0"
+
+# One Lines-grid cell set from inside the page: the cell is clicked so its row becomes current and it gets an input,
+# the value is set (native setter + input / change), Tab is sent, and the call returns once the page has been still for
+# 400 ms (at least `min` ms, at most 3 s). Refuses ("wrong row") when the input is not on the row / Action Code meant.
+_CELL_PUT_JS = r"""async ([cap, key, abbr, value, action, min]) => {
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
+  const norm = s => (s || '').replace(/\s+/g, ' ').trim().toLowerCase();
+  const grid = () => [...document.querySelectorAll('table.ms-nav-grid-data-table')].filter(t => {
+      const r = t.getBoundingClientRect();
+      return norm((t.querySelector('caption') || {}).textContent) === norm(cap) && r.width > 2 && r.height > 2; }).pop();
+  const col = n => { const g = grid(); return g ? [...g.querySelectorAll('thead tr:first-child th')]
+      .findIndex(th => norm(th.getAttribute('abbr')) === norm(n)) : -1; };
+  const row = () => { const g = grid(); return g && g.querySelector('tbody tr[rowkey="' + key + '"]'); };
+  const cell = n => { const r = row(), i = col(n); return r && i >= 0 ? r.querySelectorAll('td')[i] : null; };
+  const text = td => { if (!td) return ''; const i = td.querySelector('input:not([type=checkbox])');
+      return ((i ? i.value : td.textContent) || '').trim(); };
+  const find = () => { const c = cell(abbr), i = c && c.querySelector('input:not([type=checkbox])');
+      return i && !i.readOnly && !i.disabled && row().classList.contains('real-current') ? i : null; };
+  let input = find();
+  for (let a = 0; a < 3 && !input; a++) {
+    const td = cell(abbr);
+    if (!td) return 'no cell';
+    const t = td.querySelector('span, a') || td;
+    t.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+    td.focus();
+    t.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+    t.click();
+    for (let i = 0; i < 20 && !(input = find()); i++) await sleep(100);
+  }
+  if (!input) return 'not editable';
+  const tr = input.closest('tr');
+  if (!tr || tr.getAttribute('rowkey') !== key || tr.classList.contains('draft-line')) return 'wrong row';
+  if (action && col('Action Code') >= 0 && norm(text(tr.querySelectorAll('td')[col('Action Code')])) !== norm(action))
+    return 'wrong row';
+  input.focus();
+  input.select();
+  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, value);
+  input.dispatchEvent(new Event('input', { bubbles: true }));
+  input.dispatchEvent(new Event('change', { bubbles: true }));
+  const tab = { key: 'Tab', code: 'Tab', keyCode: 9, which: 9, bubbles: true };
+  input.dispatchEvent(new KeyboardEvent('keydown', tab));
+  input.dispatchEvent(new KeyboardEvent('keyup', tab));
+  input.blur();
+  const t0 = Date.now();
+  let changed = t0;
+  const w = new MutationObserver(() => { changed = Date.now(); });
+  w.observe(document.body, { subtree: true, childList: true, characterData: true });
+  while (Date.now() - t0 < 3000 && (Date.now() - t0 < min || Date.now() - changed < 400)) await sleep(100);
+  w.disconnect();
+  return 'ok'; }"""
+
 # Seconds to wait for BC to finish making the copies after OK in the Copy Order dialog.
 try:
     COPY_WAIT = max(20.0, float(os.environ.get("TMS_COPY_WAIT", "180")))
@@ -250,6 +305,7 @@ class Creation:
         now = time.monotonic()
         self._close_step(now)
         self._step = (text, now)
+        self.vat_watch(True)
         self.emit("flow", f"{text}  ·  starts at {int(now - self.started)}s")
 
     def _close_step(self, now=None):
@@ -757,11 +813,188 @@ class Creation:
     def general_tab(self, R):
         self.head("1) GENERAL")
         self.customer_and_tradelane(R)
-        for f in catalog.GENERAL:                       # every General field, in the catalogue's order (engine/catalog.py)
-            self.fill(f.label, f.control, R.get(f.key), **catalog.fill_options(f))
+        if FAST_GENERAL:
+            self.general_fast(R)
+        else:
+            for f in catalog.GENERAL:                   # every General field, in the catalogue's order (engine/catalog.py)
+                self.fill(f.label, f.control, R.get(f.key), **catalog.fill_options(f))
         self.close_date_picker()
         self.blur_active()
         self.wait(1.5)
+
+    # ── quick General fill: every field set from inside the page, one after the other ───────────────────────────────
+    # Sets each field the way the browser's own setter does and tells BC (input + change + blur); a fixed list (SELECT)
+    # gets the option whose text matches. One field after the other: the next is set only once the page has been still
+    # for 400 ms (BC has taken the previous one), at most 3 s each.
+    # Returns {controlname: "set" | "missing" | "readonly" | "options: ..."}.
+    _GENERAL_PUT_JS = r"""async (items) => {
+      const norm = s => (s || '').replace(/\s+/g, ' ').trim().toLowerCase();
+      const vis = e => { const r = e.getBoundingClientRect(); return r.width > 2 && r.height > 2; };
+      const sleep = ms => new Promise(r => setTimeout(r, ms));
+      const settle = async () => {
+        const t0 = Date.now(); let changed = t0;
+        const w = new MutationObserver(() => { changed = Date.now(); });
+        w.observe(document.body, { subtree: true, childList: true, characterData: true, attributes: true });
+        while (Date.now() - t0 < 3000 && (Date.now() - t0 < 250 || Date.now() - changed < 400)) await sleep(80);
+        w.disconnect();
+      };
+      const out = {};
+      for (const [cn, value] of items) {
+        if (Object.keys(out).length) await settle();
+        const box = [...document.querySelectorAll('.ms-nav-edit-control-container')]
+          .filter(c => c.getAttribute('controlname') === cn && vis(c)).pop();
+        const input = box && box.querySelector('input:not([type=checkbox]):not([type=hidden]), select');
+        if (!input) { out[cn] = 'missing'; continue; }
+        if (input.disabled || input.readOnly) { out[cn] = 'readonly'; continue; }
+        try {
+          input.focus();
+          if (input.tagName === 'SELECT') {
+            const o = [...input.options].find(o => norm(o.textContent) === norm(value));
+            if (!o) { out[cn] = 'options: ' + [...input.options].map(o => o.textContent.trim()).filter(Boolean).join(', '); continue; }
+            input.value = o.value;
+          } else {
+            Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, value);
+          }
+          input.dispatchEvent(new Event('input', { bubbles: true }));
+          input.dispatchEvent(new Event('change', { bubbles: true }));
+          input.blur();
+          out[cn] = 'set';
+        } catch (e) { out[cn] = 'error: ' + e.message; }
+      }
+      return out; }"""
+
+    # What every General field shows now, in one page round-trip: {controlname: text, or null when not on the card}.
+    _GENERAL_READ_JS = r"""(cns) => {
+      const vis = e => { const r = e.getBoundingClientRect(); return r.width > 2 && r.height > 2; };
+      const out = {};
+      for (const cn of cns) {
+        const box = [...document.querySelectorAll('.ms-nav-edit-control-container')]
+          .filter(c => c.getAttribute('controlname') === cn && vis(c)).pop();
+        if (!box) { out[cn] = null; continue; }
+        const el = box.querySelector('input:not([type=checkbox]):not([type=hidden]), select');
+        if (!el) { out[cn] = ((box.querySelector('.stringcontrol-read') || {}).innerText || '').trim(); continue; }
+        out[cn] = ((el.tagName === 'SELECT' ? (el.options[el.selectedIndex] || {}).textContent : el.value) || '').trim();
+      }
+      return out; }"""
+
+    # BC asks "...update the VAT Posting Groups...?" after a country is set, at a moment nobody can predict (it was seen
+    # a minute later, in the Lines step). For the whole run a watcher in the page clicks Yes in THAT dialog (and no
+    # other) the moment it appears. _VAT_WATCH_JS(true) starts it (again, when BC rebuilt the page; a running one is
+    # kept), (false) stops it; both return how many times it answered.
+    _VAT_WATCH_JS = r"""(on) => {
+      if (on && window.__pwVatObs) return window.__pwVatClicks || 0;
+      if (window.__pwVatObs) { window.__pwVatObs.disconnect(); window.__pwVatObs = null; }
+      if (!on) return window.__pwVatClicks || 0;
+      window.__pwVatClicks = window.__pwVatClicks || 0;
+      const check = () => {
+        for (const d of document.querySelectorAll('.message-dialog')) {
+          const r = d.getBoundingClientRect();
+          if (r.width < 3 || r.height < 3 || !/VAT Posting Groups/i.test(d.innerText || '')) continue;
+          const yes = [...d.querySelectorAll('button')].find(b => /^\s*yes\s*$/i.test(b.innerText || ''));
+          if (yes && !yes.dataset.pwVat) { yes.dataset.pwVat = '1'; yes.click(); window.__pwVatClicks++; }
+        }
+      };
+      window.__pwVatObs = new MutationObserver(check);
+      window.__pwVatObs.observe(document.body, { subtree: true, childList: true });
+      check();
+      return 0; }"""
+
+    def vat_watch(self, on):
+        try:
+            n = self.f.evaluate(self._VAT_WATCH_JS, bool(on)) or 0
+        except Exception:
+            return 0
+        self._vat_seen = max(getattr(self, "_vat_seen", 0), n)
+        return n
+
+    def general_now(self, fields):
+        try:
+            return self.f.evaluate(self._GENERAL_READ_JS, [f.control for f in fields]) or {}
+        except Exception:
+            return {}
+
+    @staticmethod
+    def _general_same(f, want, shown):
+        if shown is None:
+            return False
+        if f.kind == "date":                             # day / month / year as numbers; any time TMS adds is ignored
+            if shown.strip() == want.strip():
+                # exactly what was set: BC has not taken it yet (it rewrites a date it takes: "16/12/2026 0:00") —
+                # a date left like this was lost when the card was saved (seen: Closing / VGM empty on the copy)
+                return False
+            return [int(x) for x in re.findall(r"\d+", shown)[:3]] == [int(x) for x in re.findall(r"\d+", want)[:3]]
+        return norm(shown) == norm(want)
+
+    def general_fast(self, R):
+        """All General fields after the trade lane set from inside the page (about a second each instead of ~3 s; the
+        countries last), then read back:
+        a field BC dropped is set again on its own, and one that still is not right is typed the old way (fill)."""
+        fields = [f for f in catalog.GENERAL if R.get(f.key)]
+        if not fields:
+            return
+        fields.sort(key=lambda f: f.vat)                 # the countries last: BC's VAT question comes after them
+        values = {f.control: str(R[f.key]) for f in fields}
+        try:                                             # VGM Closing ... can sit behind "Show more"
+            if self.f.evaluate("""() => { let n = 0; document.querySelectorAll('button[title="Show more fields"]').forEach(b => {
+                  const r = b.getBoundingClientRect(); if (r.width > 2 && r.height > 2) { b.click(); n++; } }); return n; }"""):
+                self.wait(1.2)
+        except Exception:
+            pass
+        how: dict[str, str] = {}
+        self.vat_watch(True)
+        try:
+            try:
+                put = self.f.evaluate(self._GENERAL_PUT_JS, [[f.control, values[f.control]] for f in fields]) or {}
+            except Exception as e:
+                logger.info("quick General fill failed: %s", e)
+                put = {}
+            self.wait(2.0)                               # BC saves the last changes (the VAT question is answered)
+            self._general_messages()
+            now = self.general_now(fields)
+            for f in fields:
+                if self._general_same(f, values[f.control], now.get(f.control)):
+                    how[f.control] = "quick"
+            # 2nd round: only the dropped ones, one at a time
+            for f in fields:
+                if f.control in how or put.get(f.control) in ("missing", "readonly") or \
+                        str(put.get(f.control, "")).startswith("options"):
+                    continue
+                try:
+                    self.f.evaluate(self._GENERAL_PUT_JS, [[f.control, values[f.control]]])
+                except Exception:
+                    continue
+                self.wait(1.5)
+                self._general_messages()
+                if self._general_same(f, values[f.control], self.general_now([f]).get(f.control)):
+                    how[f.control] = "quick, 2nd try"
+            # 3rd: what still is not right is typed the proven (slow) way; fill() logs it itself
+            for f in fields:
+                if f.control in how:
+                    continue
+                opts = catalog.fill_options(f)
+                opts.pop("vat", None)                    # the watcher answers the VAT question
+                self.L("General", Field=f.label, Value=values[f.control],
+                       Actual=str(put.get(f.control) or ""), Extra="quick fill did not take — typing it")
+                self.fill(f.label, f.control, values[f.control], **opts)
+            self.wait(1.0)
+        finally:
+            self.vat_watch(True)                         # stays on: finish() reports how often it answered
+        now = self.general_now(fields)
+        for f in fields:
+            if f.control not in how:
+                continue
+            ok = self._general_same(f, values[f.control], now.get(f.control))
+            self.L("General", Field=f.label, Value=values[f.control], Actual=now.get(f.control) or "",
+                   Extra=how[f.control], Status="OK" if ok else "CHECK")
+
+    def _general_messages(self):
+        """Close an error box BC showed for a value (the VAT question is the watcher's) and log its text."""
+        try:
+            d = self.message_dialog()
+            if d and not re.search(r"VAT Posting Groups", d.inner_text(timeout=500) or "", re.I):
+                self.handle_messages("General", 1.0)
+        except Exception:
+            pass
 
     # ── 2) attach file ──────────────────────────────────────────────────────
 
@@ -983,7 +1216,42 @@ class Creation:
         logger.info("TMS decimal separator: %r", sep)
         return sep
 
-    def step(self, section, line, caption, key, abbr, value, *, lookup=False, settle=0.4, extra=None, check=None):
+    def fast_cell(self, caption, key, abbr, value, action=None, settle=0.6):
+        """Set one Lines cell from inside the page (_CELL_PUT_JS). "ok" when it was set; else why not (nothing typed)."""
+        if not (FAST_LINES and caption == "Lines"):
+            return "off"
+        try:
+            r = self.f.evaluate(_CELL_PUT_JS, [caption, key, abbr, str(value), action or "", int(settle * 1000)])
+        except Exception as e:
+            r = "error: " + (str(e).splitlines()[0] if str(e) else type(e).__name__)
+        if r == "ok":
+            self.close_date_picker()
+        else:
+            logger.info("quick %s / %s: %s", action, abbr, r)
+        return r
+
+    def step(self, section, line, caption, key, abbr, value, *, lookup=False, settle=0.4, extra=None, check=None,
+             fast=True):
+        """One grid cell: set it (Lines: the quick way first), read it back, and type it the proven way when the read
+        back is not right. `fast=False` = the proven way only (used when a value is put right after a check)."""
+        if not value:
+            return
+        if fast and FAST_LINES and caption == "Lines" and abbr not in _NUMBER_COLUMNS:
+            how =self.fast_cell(caption, key, abbr, value, line, 1.2 if lookup else settle)
+            if how == "ok":
+                now = lambda: self.cell_text(self.cell(caption, key, abbr))               # noqa: E731
+                right = (self.until(check, 2.0) if check
+                         else same_datetime(value, now()) if abbr in _DATE_COLUMNS
+                         else re.sub(r"[.,]", "", norm(value)) in re.sub(r"[.,]", "", norm(now())))
+                if right:
+                    self.L(section, Line=line, Field=abbr, Value=value, Actual=now(),
+                           Extra=((extra() if extra else "") + " (quick)").strip(), Status="OK")
+                    return
+                logger.info("%s / %s: quick value not kept (shows %r) — typing it", line, abbr, now())
+        self._step_typed(section, line, caption, key, abbr, value, lookup=lookup, settle=settle, extra=extra,
+                         check=check)
+
+    def _step_typed(self, section, line, caption, key, abbr, value, *, lookup=False, settle=0.4, extra=None, check=None):
         if not value:
             return
         number = None
@@ -1137,15 +1405,76 @@ class Creation:
                     continue
                 self.L("Verify", Line=action, Field=abbr, Value=want, Actual=got, Status="EMPTY — typing it again"
                        if not norm(got) else "DIFFERENT — typing it again")
-                self.step("Lines", action, cap, key, abbr, want, lookup=(abbr == "Address No."), settle=0.6)
+                self.step("Lines", action, cap, key, abbr, want, lookup=(abbr == "Address No."), settle=0.6, fast=False)
                 got = read(key, abbr)
                 fixed = right(kind, want, got)
                 self.L("Verify", Line=action, Field=abbr, Value=want, Actual=got,
                        Status="OK — put right" if fixed else "STILL WRONG")
                 if not fixed and abbr == "Address No.":
                     unsure.append(f"{action} Address No. is '{got or 'empty'}', expected '{want}'")
+        try:
+            self.verify_other_rows(todo)
+        except FlowFailed:
+            raise
+        except Exception as e:
+            self.L("Verify", Line="OTHERS", Status="ERROR: " + str(e).splitlines()[0])
         if unsure:
             raise _Stop("Lines are not right: " + "; ".join(unsure) + " — check the order in TMS")
+
+    def verify_other_rows(self, todo):
+        """The rows between the depots (UNLOAD, DROP OFF, UNLOAD WH, PICK UP ...): Booked From / Until read back and
+        typed again (the proven way) when not right; the UNLOAD WH row's Container No. likewise; and a depot's Order
+        Line Ref 1 that landed on one of these rows is emptied there."""
+        cap = "Lines"
+        other = self.data.get("otherLines") or {}
+        unload = next((ln for ln, _k in todo if norm(ln["action"]) == "unload"), {})
+        depot_refs = {norm(ln.get("ref1")) for ln, _k in todo
+                      if norm(ln["action"]) in ("depot out", "depot in") and ln.get("ref1")}
+        unload_ref = norm(self.data.get("unloadWhRef") or "")
+        read = lambda key, abbr: self.cell_text(self.cell(cap, key, abbr))                  # noqa: E731
+        first = self.containers[0] if self.containers else None
+        for key, action in self.other_rows():
+            a = norm(action)
+            # the dates this row should have: the "other rows" dates win (they are typed last), else the UNLOAD line's
+            frm = other.get("bookedFrom") or (unload.get("bookedFrom") if a == "unload" else None)
+            until = other.get("bookedUntil") or (unload.get("bookedUntil") if a == "unload" else None)
+            for which, want in (("From", frm), ("Until", until)):
+                abbr = f"Booked DateTime {which}"
+                if not want or self.col_idx(cap, abbr) < 0:
+                    continue
+                got = read(key, abbr)
+                if same_datetime(want, got):
+                    continue
+                self.L("Verify", Line=action, Field=abbr, Value=want, Actual=got,
+                       Status=("EMPTY" if not norm(got) else "DIFFERENT") + " — typing it again")
+                self.step("Lines", action, cap, key, abbr, want, settle=0.6, fast=False)
+                got = read(key, abbr)
+                self.L("Verify", Line=action, Field=abbr, Value=want, Actual=got,
+                       Status="OK — put right" if same_datetime(want, got) else "STILL WRONG")
+            if a == "unload wh" and first and self.col_idx(cap, "Container No.") >= 0:
+                want = first.get("containerNoText") or first["containerNo"]
+                got = read(key, "Container No.")
+                if norm(got) != norm(want):
+                    self.L("Verify", Line=action, Field="Container No.", Value=want, Actual=got,
+                           Status="DIFFERENT — typing it again")
+                    if got:
+                        self.clear_cell(cap, key, "Container No.")
+                    self.step("Lines", action, cap, key, "Container No.", want, settle=0.6, fast=False)
+                    got = read(key, "Container No.")
+                    self.L("Verify", Line=action, Field="Container No.", Value=want, Actual=got,
+                           Status="OK — put right" if norm(got) == norm(want) else "STILL WRONG")
+            if depot_refs and self.col_idx(cap, "Order Line Ref 1") >= 0:
+                stray = norm(read(key, "Order Line Ref 1"))
+                if stray and stray in depot_refs and not (a == "unload wh" and stray == unload_ref):
+                    try:
+                        self.clear_cell(cap, key, "Order Line Ref 1")
+                        left = read(key, "Order Line Ref 1")
+                        self.L("Verify", Line=action, Field="Order Line Ref 1", Value="", Actual=left,
+                               Status="OK — a depot ref that landed here was removed" if not left
+                               else "STILL THERE — remove it in TMS")
+                    except Exception as e:
+                        self.L("Verify", Line=action, Field="Order Line Ref 1",
+                               Status="ERROR removing a stray depot ref: " + str(e).splitlines()[0])
 
     def ensure_closing(self, cap, key, action):
         """TMS copies the General tab's Closing Datetime into the Closing Date Time column of the depot lines. Check it
@@ -1266,6 +1595,9 @@ class Creation:
             if (which == "Until" and self.until(took, 1.0)) or (which == "From" and took()):
                 self.L("Lines", Line=line, Field=abbr, Value=value, Actual=shown(), Extra="filled by TMS", Status="OK")
                 return
+            if self.fast_cell(cap, key, abbr, value, line) == "ok" and self.until(took, 1.5):
+                self.L("Lines", Line=line, Field=abbr, Value=value, Actual=shown(), Extra="quick", Status="OK")
+                return
             idx = self.col_idx(cap, abbr)
             if idx >= 0:
                 self.activate_row(cap, key, idx)
@@ -1290,7 +1622,7 @@ class Creation:
             except Exception:
                 how = None
         if how is None:
-            self.step("Lines", line, cap, key, abbr, value, settle=0.6)       # the column-based typing; logs itself
+            self.step("Lines", line, cap, key, abbr, value, settle=0.6, fast=False)   # column-based typing; logs itself
             return
         self.L("Lines", Line=line, Field=abbr, Value=value, Actual=shown(), Extra=how, Status="OK")
 
@@ -1600,7 +1932,7 @@ class Creation:
         # moment the dialog is gone or the overview shows, so this is a ceiling, never a fixed wait. (Do NOT click
         # "message" dialogs here: the Copy Orders Overview itself looks like one and would be closed by the bot.)
         t0 = time.monotonic()
-        closed = self.until(lambda: not self.copy_form() or self.overview_dlg(), COPY_WAIT, 0.1)
+        closed = self.until(lambda: not self.copy_form() or self.overview_dlg(), COPY_WAIT + 10.0 * copies, 0.1)
         self.L("Copy", Field="OK", Value=f"{time.monotonic() - t0:.0f}s",
                Status="Copies made" if closed else f"CHECK — dialog still open after {COPY_WAIT:.0f}s")
         if not closed:
@@ -1640,26 +1972,41 @@ class Creation:
         """The copies are made and BC shows "TMS Copy Orders Overview". Read the order numbers and click Close the moment
         the panel is ready (Close enabled and the numbers listed) — polled every 0.1 s, no fixed wait."""
         self.head("7) COPY ORDERS OVERVIEW")
-        if not self.until(self.overview_dlg, min(COPY_WAIT, 60.0), 0.1):
+        if not self.until(self.overview_dlg, COPY_WAIT + 10.0 * len(self.containers), 0.1):
             self.L("Overview", Status="CHECK — overview pane did not appear")
             return []
         t0 = time.monotonic()
+        expected = len(self.containers)                  # the original + every copy is listed
+        seen = {"n": -1, "since": t0}
 
         def ready():
             st = self.overview_state()
             if st is None:
                 return {"gone": True}
-            # Close usable AND the numbers there; if the list never fills, do not wait for it for ever
-            if st["close"] and (st["nos"] or time.monotonic() - t0 > 2.0):
+            n, now = len(st["nos"]), time.monotonic()
+            if n != seen["n"]:
+                seen["n"], seen["since"] = n, now
+            if not st["close"]:
+                return None
+            # Wait until EVERY order is listed: with many copies BC is still adding them while the panel already
+            # shows the first few, and closing it then stopped the copying (20 containers -> only 4 orders).
+            if n >= expected:
+                return st
+            # The list stopped growing for a while (a long list BC does not draw completely): go on with what it shows
+            if n and now - seen["since"] > 20.0:
+                return st
+            if not n and now - t0 > 20.0:
                 return st
             return None
-        st = self.until(ready, 30.0, 0.1)
+        st = self.until(ready, COPY_WAIT + 15.0 * expected, 0.2)
         if not st or st.get("gone"):
             if st and st.get("gone"):
                 return []
             raise _Stop('No enabled "Close" button in Copy Orders Overviews (only a disabled one, or none)')
         nos = st["nos"]
-        self.L("Overview", Field="Orders", Value=", ".join(nos), Status="OK" if nos else "CHECK — no Nos read")
+        self.L("Overview", Field="Orders", Value=", ".join(nos), Actual=f"{len(nos)} of {expected}",
+               Status="OK" if len(nos) >= expected else ("CHECK — no Nos read" if not nos else
+                                                         f"CHECK — only {len(nos)} of {expected} orders listed"))
         btn = self.f.locator('[data-pw="ovclose"]').first
         try:
             btn.click(timeout=2000)
@@ -2112,17 +2459,199 @@ class Creation:
         """Type `value`, then READ IT BACK from the card (Section 'Verify'). Returns True when it stuck."""
         if not value:
             return True
-        el = self.until(lambda: self.input_of(cn), 6.0)
-        if not el:
-            self.L("Edit", Field=label, Value=value, Status="NOT FOUND / READ-ONLY")
-            return False
-        self.type_text(el, value)
-        self.tab()
-        self.wait(1.2)
-        now = self.field_value(cn)
+        notes = []
+        for attempt in range(2):
+            el = self.until(lambda: self.input_of(cn), 6.0)
+            if not el:
+                self.L("Edit", Field=label, Value=value, Status="NOT FOUND / READ-ONLY")
+                return False
+            self.type_text(el, value)
+            # A card that has just opened can swallow the keystrokes (the customer no. did: "K0014043" -> "043"). Tab on
+            # an empty / half-typed LOOKUP field (Container No.) then takes the first entry of BC's list instead — that
+            # is how a copy got "CSQU3054383". So the field must show exactly the value before Tab is pressed.
+            try:
+                typed = el.input_value(timeout=READ_MS)
+            except Exception:
+                typed = ""
+            if norm(typed) != norm(value):
+                el.fill(str(value))                      # set in one go
+                notes.append(f"keys lost ('{typed}') — set in one go")
+            self.tab()
+            self.wait(1.2)
+            # BC refused it ("… is not a valid Container No."): read the box, close it, and try once more
+            d = self.message_dialog()
+            if d is not None:
+                try:
+                    msg = re.sub(r"\s+", " ", d.inner_text(timeout=READ_MS) or "").strip()[:160]
+                except Exception:
+                    msg = "a message"
+                notes.append(f"TMS said: {msg}")
+                self.handle_messages("Edit", 2.0)
+            now = self.field_value(cn)
+            if norm(now) == norm(value):
+                break
         ok = norm(now) == norm(value)
-        self.L("Edit", Field=label, Value=value, Actual=now, Status="OK" if ok else "CHECK")
+        self.L("Edit", Field=label, Value=value, Actual=now, Extra="; ".join(notes), Status="OK" if ok else "CHECK")
         return ok
+
+    # ── Order Equipments: no "Truck" row may stay on an order ───────────────────────────────────────────────────────
+    # Opens the Order Equipments section when collapsed, then for every row whose Material Type is Truck: select the
+    # row, ⋮ > Delete Line, Yes in BC's "Go ahead and delete?" dialog, and wait until the row is gone.
+    # Returns {open, deleted, left, error}. Only rows of the Order Equipments grid are looked at.
+    _TRUCK_JS = r"""async () => {
+      const sleep = ms => new Promise(r => setTimeout(r, ms));
+      const norm = s => (s || '').replace(/\s+/g, ' ').trim().toLowerCase();
+      const vis = el => !!el && el.getClientRects().length > 0;
+      const fire = el => ['mousedown', 'mouseup', 'click'].forEach(type =>
+        el.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, view: window })));
+      const waitFor = async (fn, timeout = 3000) => {
+        const end = Date.now() + timeout;
+        while (Date.now() < end) { const r = fn(); if (r) return r; await sleep(50); }
+        return null;
+      };
+      const grid = () => [...document.querySelectorAll('table.ms-nav-grid-data-table')]
+        .filter(t => norm((t.querySelector('caption') || {}).textContent) === 'order equipments' && vis(t)).pop()
+        || [...document.querySelectorAll('table.ms-nav-grid-data-table')]
+        .filter(t => vis(t) && t.querySelector('td[controlname="MaterialType"]')).pop();
+      // The section starts folded. Its aria-expanded is not reliable (it says "false" also when open), and a second
+      // click folds it again — so: the grid is looked for first, and only when it is not showing is the header
+      // clicked, ONCE, then the grid waited for.
+      let g0 = await waitFor(grid, 800);
+      if (!g0) {
+        const head = [...document.querySelectorAll('span[title="Order Equipments"]')]
+          .map(s => s.closest('[role="button"]')).filter(Boolean).pop();
+        if (!head) return { open: false, deleted: 0, left: 0, error: 'Order Equipments section not found' };
+        head.scrollIntoView({ block: 'center' }); head.focus(); fire(head);
+        g0 = await waitFor(grid, 5000);
+        await sleep(300);
+      }
+      if (!g0) return { open: false, deleted: 0, left: 0, error: 'Order Equipments grid did not open' };
+      // the Material Type cell: found by its column header ("Material Type"), else by its control name, else the
+      // row's first option-list cell (what the console script used)
+      const typeCol = () => { const g = grid(); return g ? [...g.querySelectorAll('thead tr:first-child th')]
+        .findIndex(th => norm(th.getAttribute('abbr') || th.textContent) === 'material type') : -1; };
+      const type = row => {
+        const i = typeCol();
+        const cell = (i >= 0 ? row.querySelectorAll('td')[i] : null)
+          || row.querySelector('td[controlname="MaterialType"]') || row.querySelector('td.ms-nav-enumeration');
+        if (!cell) return '';
+        const sel = cell.querySelector('select');
+        if (sel) return ((sel.selectedOptions[0] || {}).textContent || sel.title || '').trim();
+        const inp = cell.querySelector('input:not([type=checkbox])');
+        return ((inp ? inp.value : cell.textContent) || '').trim();
+      };
+      const rows = () => { const g = grid(); return g ? [...g.querySelectorAll('tbody tr[role="row"]')] : []; };
+      const truck = () => rows().find(r => norm(type(r)) === 'truck');
+      const dialog = () => [...document.querySelectorAll('form[controlname="Dialog"]')]
+        .find(f => vis(f) && /go ahead and delete/i.test(f.textContent || ''));
+      let deleted = 0, error = '';
+      for (let n = 0; n < 6; n++) {
+        const row = truck();
+        if (!row) break;
+        const before = rows().length;
+        row.scrollIntoView({ block: 'center' });
+        const cell = row.querySelector('td[role="gridcell"]');
+        if (cell) fire(cell);
+        await sleep(150);
+        const dots = row.querySelector('a[title="Show more options"]');
+        if (!dots) { error = 'no ⋮ button on the Truck row'; break; }
+        fire(dots);
+        const del = await waitFor(() => [...document.querySelectorAll('li.ms-nav-ctxmenu-item[title="Delete the selected row"]')].find(vis));
+        if (!del) { error = 'Delete Line not in the ⋮ menu'; break; }
+        fire(del);
+        const d = await waitFor(dialog, 4000);
+        const yes = d && [...d.querySelectorAll('button')].find(b => norm(b.textContent) === 'yes');
+        if (!yes) { error = '"Go ahead and delete?" did not show a Yes button'; break; }
+        fire(yes);
+        await waitFor(() => !dialog(), 4000);
+        await waitFor(() => rows().length < before || !truck(), 4000);
+        deleted++;
+      }
+      const g = grid();
+      const heads = g ? [...g.querySelectorAll('thead tr:first-child th')].map(th => norm(th.getAttribute('abbr') || th.textContent)) : [];
+      const ti = heads.findIndex(h => h === 'equipment type no.' || h === 'equipment type no');
+      const cellText = (r, i) => { const td = i >= 0 ? r.querySelectorAll('td')[i] : null; if (!td) return '';
+        const inp = td.querySelector('input:not([type=checkbox])'); return ((inp ? inp.value : td.textContent) || '').trim(); };
+      const containers = rows().filter(r => norm(type(r)) === 'container').map(r => cellText(r, ti));
+      return { open: true, deleted, left: rows().filter(r => norm(type(r)) === 'truck').length, error, containers,
+               seen: rows().map(r => type(r) || '?').join(', ') }; }"""
+
+    def remove_truck_equipment(self, final=False):
+        """No Truck row may stay in Order Equipments (before the copy, and as each order's final check). Removed when
+        there; one that cannot be removed is logged CHECK (the run goes on)."""
+        try:
+            self.close_date_picker()
+            self.blur_active()
+            r = self.f.evaluate(self._TRUCK_JS) or {}
+        except Exception as e:
+            r = {"open": False, "deleted": 0, "left": 0, "error": str(e).splitlines()[0] if str(e) else type(e).__name__}
+        if r.get("deleted"):                             # BC saves the deletion; the dialog may leave focus somewhere
+            self.wait(0.8)
+            try:                                         # read once more after the save
+                again = self.f.evaluate(self._TRUCK_JS) or {}
+                if again.get("open"):                    # a re-check that could not see the grid changes nothing
+                    r["left"], r["deleted"] = again.get("left", r.get("left")), r["deleted"] + again.get("deleted", 0)
+                    r["error"] = r.get("error") or again.get("error", "")
+            except Exception:
+                pass
+        where = "Final check" if final else "Before copy"
+        if r.get("error") or not r.get("open"):
+            self.L("Equipment", Field="Truck rows", Value=where, Actual=f"removed {r.get('deleted', 0)}",
+                   Status="CHECK — " + (r.get("error") or "could not check") + "; remove any Truck row in TMS")
+        elif r.get("left"):
+            self.L("Equipment", Field="Truck rows", Value=where, Actual=f"{r['left']} still there",
+                   Status="CHECK — a Truck row could not be removed; remove it in TMS")
+        else:
+            self.L("Equipment", Field="Truck rows", Value=where,
+                   Actual=f"removed {r['deleted']}" if r.get("deleted") else "none", Status="OK")
+        self.blur_active()
+        if r.get("open"):
+            self.ensure_container_equipment(r.get("containers") or [], where, r.get("seen") or "")
+
+    def expected_container_type(self) -> str:
+        """The Container Type this order must have: its container's own (a BL can mix types), else the first order's."""
+        c = self.containers[self.cur - 1] if 1 <= self.cur <= len(self.containers) else {}
+        return str((c.get("general") or {}).get("containerType") or self.data.get("containerType") or "")
+
+    def ensure_container_type(self):
+        """The General tab's Container Type is read back; empty or another type is typed again (the proven way).
+        BC makes the order's CONTAINER equipment row from it. Returns the type now shown."""
+        want = self.expected_container_type()
+        cn = "Go4CTR codContainerType"
+        if not want:
+            return self.field_value(cn)
+        shown = self.field_value(cn)
+        if norm(shown) == norm(want):
+            return shown
+        self.L("General", Field="Container Type", Value=want, Actual=shown,
+               Status=("EMPTY" if not shown else "DIFFERENT") + " — typing it again")
+        self.fill("Container Type", cn, want, lookup=True)
+        self.close_date_picker()
+        self.blur_active()
+        self.wait(1.5)
+        return self.field_value(cn)
+
+    def ensure_container_equipment(self, rows: list, where: str, seen: str = ""):
+        """Order Equipments must have a CONTAINER row of the order's container type (BC adds it from the Container
+        Type). None: the Container Type is put right and the grid read again; still none / another type = CHECK."""
+        want = self.expected_container_type()
+        ok = lambda found: any(norm(t) == norm(want) for t in found) if want else bool(found)          # noqa: E731
+        if not ok(rows):
+            self.ensure_container_type()
+            self.wait(1.0)
+            try:
+                again = self.f.evaluate(self._TRUCK_JS) or {}
+                if again.get("open"):
+                    rows, seen = again.get("containers") or [], again.get("seen") or seen
+            except Exception:
+                pass
+        if ok(rows):
+            self.L("Equipment", Field="Container row", Value=f"{where}: {want or 'any type'}",
+                   Actual=", ".join(rows), Status="OK")
+        else:
+            self.L("Equipment", Field="Container row", Value=f"{where}: {want or 'any type'}",
+                   Actual=(", ".join(t or "(no type)" for t in rows) or "none") + f" — rows seen: {seen or 'none'}",
+                   Status="CHECK — Order Equipments has no CONTAINER row of this type; add it in TMS")
 
     def verify_order(self, expected_container, expected_seal):
         """Final read-back of the order we just edited: number, container, seal, then the Lines."""
@@ -2360,8 +2889,10 @@ class Creation:
     def edit_one(self, i, container):
         self.cur = i + 1
         self.ensure_edit()
+        self.wait(1.0)                                   # a card that just opened swallows the first keystrokes
         self.set_field("Container No.", "Go4CTR codContainerNo", container.get("containerNoText") or container["containerNo"])
         self.set_field("Seal No.", "Go4CTR Seal No", container.get("sealNo"))
+        self.ensure_container_type()
         changes = self.wanted_changes(container) if len(self.containers) > 1 else {}
         if changes:
             self.L("Edit", Field="Differs from the first order", Value=", ".join(sorted(changes)), Status="OK")
@@ -2375,17 +2906,24 @@ class Creation:
                 raise
             except Exception as e:
                 self.L("Lines", Line="UNLOAD WH", Field="Container No.", Status="ERROR: " + str(e).splitlines()[0])
-            if self.job.get("recalcChanged", True):      # revenues depend on the address and the cargo
-                try:
-                    self.calculate_revenues()
-                except FlowFailed:
-                    raise
-                except Exception as e:
-                    self.L("Revenues", Status="ERROR: " + str(e).splitlines()[0])
+        # Revenues are NOT calculated again on a copy: it carries the original's (calculated before copying). Only a
+        # copy whose depot address differs may need it — flagged in the log for a person to check.
+        moved = [k for k in ("depot_out", "depot_in") if k in changes]
+        if moved:
+            self.L("Revenues", Field="Not recalculated", Value=", ".join(m.replace("_", " ") for m in moved),
+                   Status="CHECK — this order's depot differs from the first order; recalculate its revenues in TMS")
         self.blur_active()
         self.wait(1.0)
         self.verify_order(container.get("containerNoText") or container["containerNo"], container.get("sealNo"))
-        self.check_lines()
+        for F in container.get("files") or []:          # documents of THIS container only ("Separate" on the page)
+            try:
+                self.attach_file(F)
+            except FlowFailed:
+                raise
+            except Exception as e:                       # one document failing does not stop the order
+                self.L("File", Field=F.get("docType"), Value=F.get("path"), Status="ERROR: " + str(e).splitlines()[0])
+        self.remove_truck_equipment(final=True)          # final check: this order has no Truck row either
+        self.wait(2.0)                                   # TMS saves this order before the next one is opened
 
     def edit_orders(self, expected):
         self.head("11) EDIT ORDERS")
@@ -2454,6 +2992,9 @@ class Creation:
 
     def finish(self, stopped):
         self._close_step()
+        answered = max(self.vat_watch(False), getattr(self, "_vat_seen", 0))
+        if answered:
+            self.L("General", Field="VAT Posting Groups prompt", Value="Yes", Status=f"OK — answered Yes ({answered}x)")
         total = f"{time.monotonic() - self.started:.0f}s"
         self.L("Timing", Field="TOTAL", Value=total, Status="OK")
         self.emit("flow", f"⏱ Total {total}")
@@ -2480,6 +3021,12 @@ class Creation:
                 raise
             except Exception as e:                       # one section failing does not stop the order
                 self.L(section, Status="ERROR: " + str(e).splitlines()[0])
+        # No Truck row may stay in Order Equipments: removed before the revenues are calculated (they must not include
+        # it) and before the copy (no copy inherits one)
+        self.head("4c) ORDER EQUIPMENTS")
+        self.ensure_container_type()                     # the copies inherit it, and BC's CONTAINER row comes from it
+        self.remove_truck_equipment()
+
         if self.calc:
             try:
                 self.calculate_revenues()

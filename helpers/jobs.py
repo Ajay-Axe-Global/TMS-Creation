@@ -29,7 +29,7 @@ from helpers import flows, shipment_files, tradelanes
 from helpers.convert import iso as _iso, plain_number as _num
 
 # A shipment can be (re)queued from these states; anything else is already in flight or done.
-QUEUEABLE = {"not_started", "failed", "needs_relogin", "dry_run"}
+QUEUEABLE = {"not_started", "partial", "failed", "needs_relogin", "dry_run"}   # partial = some containers still to create
 ACTIVE = {"queued", "running"}
 MAX_ATTEMPTS = 3
 
@@ -79,11 +79,27 @@ def shipment_type(shipment: Shipment) -> str | None:
     return next((c.container_type for c in shipment.containers if c.container_type), None)
 
 
-def _route(client: Client, shipment: Shipment, code_of, problems: list) -> tuple[str | None, str | None]:
+def remaining(shipment: Shipment) -> list:
+    """The containers that have no TMS order yet (the only ones a new batch may take)."""
+    return [c for c in shipment.containers if not c.tms_order_no]
+
+
+def batch_containers(shipment: Shipment, container_nos=None) -> list:
+    """The containers a Create / Preview works on: the chosen ones (container numbers) that have no TMS order yet, in
+    the shipment's order; None = every container still to create."""
+    left = remaining(shipment)
+    if container_nos is None:
+        return left
+    want = {str(n).strip().upper() for n in container_nos}
+    return [c for c in left if c.container_no.upper() in want]
+
+
+def _route(client: Client, shipment: Shipment, code_of, problems: list, containers=None) -> tuple[str | None, str | None]:
     """(customer no., trade lane) for the shipment's carrier and container type. Both are chosen once, on the first
     order, and the copies keep them — so containers that would need another customer no. or lane cannot go in one
     shipment."""
-    ctype = shipment_type(shipment)
+    ctype = (next((c.container_type for c in containers if c.container_type), None) if containers
+             else shipment_type(shipment))                # a batch: its own containers' type
     own_customer, own_lane = shipment.route_customer_no, shipment.route_tradelane_no   # set by a user on the page
     customer, lane = tradelanes.route_for(client, code_of(shipment.carrier), ctype)
     if own_lane:
@@ -101,7 +117,7 @@ def _route(client: Client, shipment: Shipment, code_of, problems: list) -> tuple
         return None, None
     if not customer:
         problems.append(f"{client.name} has no TMS customer no. for {what} — add it in Admin > Clients")
-    for c in shipment.containers:
+    for c in (shipment.containers if containers is None else containers):
         if (tradelanes.route_for(client, code_of(c.carrier or shipment.carrier), c.container_type or ctype)[1] != lane
                 or (not own_customer and tradelanes.route_for(client, code_of(c.carrier or shipment.carrier),
                                                               c.container_type or ctype)[0] != customer)):
@@ -110,13 +126,20 @@ def _route(client: Client, shipment: Shipment, code_of, problems: list) -> tuple
     return customer, lane
 
 
-def build_payload(session, client: Client, shipment: Shipment):
-    """(payload, problems). Problems are reasons this shipment cannot be sent yet."""
+def build_payload(session, client: Client, shipment: Shipment, container_nos=None):
+    """(payload, problems). Problems are reasons this shipment cannot be sent yet.
+    container_nos: the containers of this batch (None = every container that has no TMS order yet). Containers that
+    already have a TMS order are never in a payload."""
     problems: list[str] = []
+    batch = batch_containers(shipment, container_nos)
     if not shipment.containers:
         problems.append("it has no containers")
+    elif not remaining(shipment):
+        problems.append("every container already has a TMS order")
+    elif not batch:
+        problems.append("none of the chosen containers can be created (they already have a TMS order)")
     code_of = carrier_svc.matcher(session)             # source carrier text -> TMS shortcut, from the carrier table
-    customer, lane = _route(client, shipment, code_of, problems)
+    customer, lane = _route(client, shipment, code_of, problems, batch)
     payload = {
         "client": {"id": client.id, "name": client.name, "client_name": client.client_name,
                    "warehouse": client.warehouse, "tms_customer_no": customer,
@@ -144,15 +167,22 @@ def build_payload(session, client: Client, shipment: Shipment):
                         # only when this container's Depot Out / In differs from the shipment's
                         "depot_out": _own_depot(session, shipment, c, "out", problems),
                         "depot_in": _own_depot(session, shipment, c, "in", problems),
-                        } for c in shipment.containers],
+                        } for c in batch],
         "files": [],
     }
     # The documents attached to the shipment, each with the type the user put it under: the absolute path is what
-    # the flow drops on that type's zone in TMS.
+    # the flow drops on that type's zone in TMS. "containers": None = All (every order of the batch, via the copy);
+    # a list = Separate: only those containers' own orders. A Separate file of none of this batch's containers is left.
+    in_batch = {c.container_no.upper() for c in batch}
     for f in shipment.files:
+        mine = None
+        if f.container_nos:
+            mine = [n for n in f.container_nos if str(n).upper() in in_batch]
+            if not mine:
+                continue
         if shipment_files.exists(f):
             payload["files"].append({"path": str(shipment_files.absolute_path(f)), "name": f.original_name,
-                                     "size": f.size, "doc_type": f.doc_type})
+                                     "size": f.size, "doc_type": f.doc_type, "containers": mine})
         else:
             problems.append(f'its {f.doc_type} file "{f.original_name}" is missing on the server — upload it again')
     # Which source decides this client's field text (a published mapping, or its client file): kept in the job, so
@@ -189,10 +219,12 @@ def latest_events(session, job_ids) -> dict[int, tuple[str, str]]:
     return out
 
 
-def enqueue(session, user_id: int, client: Client, shipment_ids) -> dict:
+def enqueue(session, user_id: int, client: Client, shipment_ids, containers: dict | None = None) -> dict:
     """Queue one job per eligible shipment. Raises JobError when the request as a whole
     cannot work (no TMS login, client not set up); per-shipment problems are returned in
-    `skipped` instead so the rest still queue."""
+    `skipped` instead so the rest still queue.
+    containers: {shipment id: [container no. ...]} = create only those (a batch; chosen in Preview); a shipment not in
+    it gets every container that has no TMS order yet."""
     cred = session.query(TmsCredential).filter_by(user_id=user_id).first()
     if cred is None:
         raise JobError("No TMS login is set for your account — ask an administrator to add it.")
@@ -204,7 +236,11 @@ def enqueue(session, user_id: int, client: Client, shipment_ids) -> dict:
     batch_id = str(uuid.uuid4())
     queued, skipped = [], []
     for sid in dict.fromkeys(shipment_ids):          # de-duplicated, order kept
-        shipment = session.get(Shipment, sid) if isinstance(sid, int) else None
+        # The shipment's row is LOCKED until this request commits: two Create clicks on the same shipment at the
+        # same moment (two users, or one double click) would otherwise both see "not started" and queue it twice
+        # — two sets of orders in TMS. The second request waits here, then sees "queued" and skips it.
+        shipment = (session.query(Shipment).filter(Shipment.id == sid).with_for_update().first()
+                    if isinstance(sid, int) else None)
         if shipment is None or shipment.client_id != client.id:
             skipped.append({"shipment_id": sid, "itos_no": None, "reason": "shipment not found"})
             continue
@@ -213,30 +249,25 @@ def enqueue(session, user_id: int, client: Client, shipment_ids) -> dict:
                       "done": "it was already created in TMS"}.get(shipment.tms_status, "it cannot be queued now")
             skipped.append({"shipment_id": sid, "itos_no": shipment.itos_no, "reason": reason})
             continue
-        # Orders already exist in TMS for this shipment (a run that created some and then stopped):
-        # creating it again would duplicate them, so a person has to look at TMS first.
-        existing = [c.container_no for c in shipment.containers if c.tms_order_no]
-        if not existing and (shipment.tms_first_order_no or shipment.tms_file_no):
-            # a run saved the first order / File No. and then stopped before the containers were filled in
+        # The LAST run of this shipment stopped after it had made something in TMS (an order / a File No. that is not
+        # on a container yet): creating again could duplicate it, so a person has to look at TMS first.
+        if shipment.tms_status in ("failed", "needs_relogin") and (shipment.tms_first_order_no or shipment.tms_file_no):
             ref = shipment.tms_first_order_no or ("File No. " + shipment.tms_file_no)
             skipped.append({"shipment_id": sid, "itos_no": shipment.itos_no,
-                            "reason": f"TMS already has order {ref} for it — check TMS before creating it again"})
+                            "reason": f"the last run left TMS order {ref} unfinished — check TMS before creating again"})
             continue
-        if existing:
-            skipped.append({"shipment_id": sid, "itos_no": shipment.itos_no,
-                            "reason": "TMS orders already exist for " + ", ".join(existing) +
-                                      " — check TMS before creating it again"})
-            continue
-        payload, problems = build_payload(session, client, shipment)
+        chosen = (containers or {}).get(sid, (containers or {}).get(str(sid)))    # None = every container still to create
+        payload, problems = build_payload(session, client, shipment, chosen)
         if problems:
             skipped.append({"shipment_id": sid, "itos_no": shipment.itos_no, "reason": "; ".join(problems)})
             continue
         job = TmsJob(shipment_id=shipment.id, user_id=user_id, client_id=client.id, batch_id=batch_id,
                      status="queued", stage="start", max_attempts=MAX_ATTEMPTS, payload=payload,
-                     container_count=len(shipment.containers))
+                     container_count=len(payload["containers"]))
         session.add(job)
         shipment.tms_status = "queued"
         shipment.tms_error = None
+        shipment.tms_first_order_no = shipment.tms_file_no = None     # from here on: what THIS run leaves in TMS
         session.flush()
         queued.append({"shipment_id": shipment.id, "job_id": job.id})
     session.commit()
@@ -292,7 +323,8 @@ def set_outcome(session, job: TmsJob, status: str, *, code: str | None = None, m
     else:
         job.status = status
         job.finished_at = datetime.datetime.utcnow()
-        job.shipment.tms_status = status
+        # a batch that finished while other containers of the BL are still to create: the shipment is partly created
+        job.shipment.tms_status = "partial" if status == "done" and remaining(job.shipment) else status
         # the row shows a short professional message; the technical text stays on the job (Admin, job log)
         job.shipment.tms_error = user_messages.for_user(status, code, job.error_message)
     session.commit()

@@ -321,3 +321,98 @@ td.route-own { color: var(--accent); font-weight: 600; }
 .route-actions { display: flex; align-items: center; gap: 8px; margin-top: 16px; }
 .route-spacer { flex: 1; }
 @media (max-width: 600px) { .route-typed { grid-template-columns: 1fr; } .route-opt { grid-template-columns: auto 1fr; } .route-opt small { display: none; } }
+
+/* ── batches: part of a BL's containers created at a time ── */
+.status-badge.partial { background: var(--warning-soft); color: var(--warning); }
+
+/* Preview: the container picker and the per-batch Create */
+.pv-pick { border: 1px solid var(--border); border-radius: 10px; background: var(--surface); padding: 10px 12px; margin-bottom: 12px; }
+.pv-pick-head { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; font-size: 13px; margin-bottom: 8px; }
+.pv-pick-head small { color: var(--muted); font-size: 12px; }
+.pv-pick-all { margin-left: auto; background: none; border: 1px solid var(--border); border-radius: 7px; padding: 3px 10px;
+  font: inherit; font-size: 12px; color: var(--accent); cursor: pointer; }
+.pv-pick-all:hover { border-color: var(--accent); }
+.pv-pick-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 6px; }
+.pv-pick-opt { display: flex; align-items: center; gap: 8px; padding: 6px 9px; border: 1px solid var(--border); border-radius: 8px;
+  background: var(--surface-2); font-size: 12.5px; cursor: pointer; min-width: 0; }
+.pv-pick-opt small { color: var(--muted); font-size: 11px; margin-left: auto; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pv-pick-opt:has(input:checked) { border-color: var(--accent); background: var(--accent-soft); }
+.pv-pick-opt.done { cursor: default; opacity: .65; }
+.pv-tick { color: var(--success); font-weight: 700; }
+.pv-busy { opacity: .6; pointer-events: none; }
+.pv-actions { display: flex; align-items: center; justify-content: flex-end; gap: 12px; margin-top: 12px; }
+.pv-actions-note { flex: 1; font-size: 12px; color: var(--danger); }
+.pv-scope { margin-left: 6px; font-size: 11px; color: var(--muted); }
+
+/* Attach: All / Separate, then which containers */
+.scope-step { grid-column: 1 / -1; display: flex; flex-direction: column; gap: 10px; }
+.scope-opt { display: flex; flex-direction: column; align-items: flex-start; gap: 3px; text-align: left; padding: 12px 14px;
+  border: 1px solid var(--border); border-radius: 10px; background: var(--surface-2); font: inherit; color: var(--text); cursor: pointer; }
+.scope-opt:hover { border-color: var(--accent); background: var(--accent-soft); }
+.scope-opt b { font-size: 14px; }
+.scope-opt small { color: var(--muted); font-size: 12px; }
+.scope-files h4 { margin: 6px 0; font-size: 11px; letter-spacing: .8px; text-transform: uppercase; color: var(--muted); }
+.scope-files .afile { margin-bottom: 5px; }
+.aname-static { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; }
+.scope-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 6px; }
+.scope-c { display: flex; align-items: center; gap: 8px; padding: 7px 10px; border: 1px solid var(--border); border-radius: 8px;
+  background: var(--surface-2); font-size: 13px; cursor: pointer; }
+.scope-c small { margin-left: auto; color: var(--muted); font-size: 11px; }
+.scope-c:has(input:checked) { border-color: var(--accent); background: var(--accent-soft); }
+.scope-hint { font-size: 12px; color: var(--muted); }
+.scope-actions { display: flex; justify-content: flex-end; gap: 8px; }
+.attach-bar:empty { display: none; }
+.attach-bar { margin-bottom: 12px; }
+.scope-bar { font-size: 12.5px; color: var(--muted); display: flex; align-items: center; gap: 8px; }
+.scope-bar b { color: var(--text); }
+.scope-change { background: none; border: none; color: var(--accent); cursor: pointer; font: inherit; text-decoration: underline; padding: 0; }
+.ascope { font-size: 10.5px; padding: 1px 6px; border-radius: 6px; background: var(--surface); border: 1px solid var(--border);
+  color: var(--muted); white-space: nowrap; max-width: 140px; overflow: hidden; text-overflow: ellipsis; }
+.ascope.own { color: var(--accent); border-color: var(--accent); }
+
+/* ── Edit all: values a user typed (kept over later syncs) ── */
+.route-editall { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; width: 100%; margin-top: 14px;
+  padding: 10px 14px; border: 1px dashed var(--accent); border-radius: 10px; background: var(--accent-soft); color: var(--accent);
+  font: inherit; text-align: left; cursor: pointer; }
+.route-editall small { color: var(--muted); font-size: 12px; }
+.route-editall:hover { border-style: solid; }
+.editall-panel { max-width: 1100px; }
+.editall-body { overflow-y: auto; max-height: 64vh; padding-right: 4px; }
+.ea-sec { margin: 4px 0 10px; font-size: 11px; font-weight: 700; letter-spacing: .8px; text-transform: uppercase; color: var(--muted); }
+.ea-sec small { text-transform: none; letter-spacing: 0; font-weight: 500; margin-left: 6px; }
+.ea-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 10px 14px; margin-bottom: 18px; }
+.ea-field { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); }
+.ea-field input, .ea-table input { width: 100%; box-sizing: border-box; padding: 7px 9px; border: 1px solid var(--border);
+  border-radius: 8px; background: var(--surface); color: var(--text); font: inherit; font-size: 13px; }
+.ea-field input:focus, .ea-table input:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+.ea-field.edited input, .ea-table td.edited input { border-color: var(--warning); }
+.ed-note { font-size: 11px; color: var(--muted); }
+.ea-table td { vertical-align: top; min-width: 110px; }
+.ea-table td:first-child { min-width: 130px; }
+.ea-done td { opacity: .6; }
+.ea-tms { font-size: 11px; color: var(--success); }
+
+/* Files: a container row's own documents */
+.files-wrap { display: flex; gap: 6px; align-items: center; flex-wrap: nowrap; }
+.attach-btn.own { border-color: var(--accent); }
+.attach-btn.own:not(.has-files) { color: var(--muted); border-style: dashed; border-color: var(--border); }
+/* S.No: a row with values typed by a user */
+.ed-dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); margin-right: 6px;
+  vertical-align: middle; cursor: help; }
+
+/* Edit all: the depot (Lines) columns of the containers table are folded behind "More" */
+.ea-table .ea-more { display: none; }
+.ea-table.show-more .ea-more { display: table-cell; }
+.ea-more-btn { margin: 0 0 8px; background: none; border: 1px dashed var(--border); border-radius: 8px; padding: 5px 12px;
+  font: inherit; font-size: 12.5px; color: var(--accent); cursor: pointer; }
+.ea-more-btn:hover { border-color: var(--accent); }
+
+/* Preview: which order the blocks show */
+.pv-first-of { font-weight: 500; text-transform: none; letter-spacing: 0; color: var(--accent); margin-left: 6px; }
+.pv-block h4 small { font-weight: 500; text-transform: none; letter-spacing: 0; color: var(--muted); margin-left: 6px; }
+/* Preview container table: a depot whose address is the default (not in Admin -> Addresses) */
+.pv-grid-table td.pv-warn { color: var(--warning); }
+.pv-warn-mark { color: var(--warning); cursor: help; }
+.pv-depot-hint { margin-top: 8px; font-size: 12px; color: var(--accent); }
+/* the confirm / message dialogs (static/js/theme.js) open ON TOP of this page's panels (Preview, Attach ... are 110) */
+.ui-overlay { z-index: 200; }

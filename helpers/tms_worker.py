@@ -74,9 +74,10 @@ def _checkpoint(db, job_id: int, kind: str, value: str) -> None:
     shipment = job.shipment
     if kind == "tms_no":
         shipment.tms_first_order_no = value
-        if len(shipment.containers) == 1:                # one container: that order IS the container's order
-            shipment.containers[0].tms_order_no = value
-            shipment.containers[0].tms_status = "created"
+        batch = _batch(job)
+        if len(batch) == 1:                              # a batch of one container: that order IS the container's
+            batch[0].tms_order_no = value
+            batch[0].tms_status = "created"
         job.stage = "created"
     else:
         shipment.tms_file_no = value
@@ -86,14 +87,25 @@ def _checkpoint(db, job_id: int, kind: str, value: str) -> None:
     jobs.log_event(db, job_id, kind, f"{label} {value} saved.")
 
 
+def _batch(job: TmsJob) -> list:
+    """The shipment's containers this job creates (its payload's), in the payload's order. Containers of the BL that
+    are not in the job (created in another batch, or to be created later) are never touched by it."""
+    by_no = {c.container_no: c for c in job.shipment.containers}
+    return [by_no[c["container_no"]] for c in job.payload.get("containers") or [] if c["container_no"] in by_no]
+
+
 def _store_result(db, job: TmsJob, result: dict) -> None:
-    """File no. onto the shipment, each container's own TMS order no. onto the container."""
+    """Each container of THIS batch: its own TMS order no. and the batch's File No. (the shipment keeps the latest
+    run's File No. too)."""
     shipment = job.shipment
-    shipment.tms_file_no = result.get("file_no") or shipment.tms_file_no
+    file_no = result.get("file_no") or shipment.tms_file_no
+    shipment.tms_file_no = file_no
     orders = result.get("orders") or {}
-    for c in shipment.containers:
+    for c in _batch(job):
         c.tms_order_no = orders.get(c.container_no) or c.tms_order_no
         c.tms_status = "done" if c.tms_order_no else "failed"
+        if c.tms_order_no and file_no and not c.tms_file_no:
+            c.tms_file_no = file_no
     db.commit()
 
 
@@ -169,7 +181,7 @@ def run_job(db, browser, job_id: int, *, bc_url: str | None = None) -> None:
         warnings = result.pop("warnings", [])
         _store_result(db, job, result)
         tms_login.persist_session(db, cred, context)
-        if all(c.tms_status == "done" for c in job.shipment.containers):
+        if all(c.tms_status == "done" for c in _batch(job)):
             if warnings:
                 # The order(s) exist, but something was not entered or could not be confirmed (for example a
                 # collapsed pane) — say so on the row instead of reporting a clean success.
