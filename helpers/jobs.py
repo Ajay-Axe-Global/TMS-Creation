@@ -235,12 +235,16 @@ def enqueue(session, user_id: int, client: Client, shipment_ids, containers: dic
 
     batch_id = str(uuid.uuid4())
     queued, skipped = [], []
+    # The shipments' rows are LOCKED until this request commits: two Create clicks on the same shipment at the same
+    # moment (two users, or one double click) would otherwise both see "not started" and queue it twice — two sets of
+    # orders in TMS. The second request waits here, then sees "queued" and skips it. All rows are locked at once, in
+    # id order, so two requests with overlapping selections cannot deadlock; populate_existing = the values read
+    # after the wait, not ones this session loaded before.
+    ids = [i for i in dict.fromkeys(shipment_ids) if isinstance(i, int)]
+    locked = {s.id: s for s in (session.query(Shipment).filter(Shipment.id.in_(ids)).order_by(Shipment.id)
+                                .with_for_update().populate_existing().all() if ids else [])}
     for sid in dict.fromkeys(shipment_ids):          # de-duplicated, order kept
-        # The shipment's row is LOCKED until this request commits: two Create clicks on the same shipment at the
-        # same moment (two users, or one double click) would otherwise both see "not started" and queue it twice
-        # — two sets of orders in TMS. The second request waits here, then sees "queued" and skips it.
-        shipment = (session.query(Shipment).filter(Shipment.id == sid).with_for_update().first()
-                    if isinstance(sid, int) else None)
+        shipment = locked.get(sid) if isinstance(sid, int) else None
         if shipment is None or shipment.client_id != client.id:
             skipped.append({"shipment_id": sid, "itos_no": None, "reason": "shipment not found"})
             continue

@@ -7,6 +7,8 @@ assuming a path:
     HOME page   -> click "Orders" (the menu item "Orders, Executes the Orders"),
                    then "+ New" on the Orders list
     ORDERS list -> click "+ New"
+    BLANK PROFILE page ("My Business Central — Blank Profile", Home (1) - TMS Orders)
+                -> click "TMS Orders" (opens the Orders list), then "+ New"
     (an empty order card already open -> nothing to do)
 
 With create=False (a dry run) it stops on the Orders list and never clicks New — clicking
@@ -100,6 +102,33 @@ def _card_open(frame) -> bool:
             or _visible(frame.locator('.ms-nav-edit-control-container[controlname="CustomerNo"]')))
 
 
+# The Blank Profile page's "TMS Orders" link: its aria-label first, else the Home tree item that says TMS Orders.
+# Only a link that is showing is clicked. Returns which one was clicked, or "" when this frame has neither.
+_TMS_ORDERS_JS = r"""() => {
+  // showing AND on top: BC keeps this page mounted under the list it opens — a covered link is not clicked again
+  const shown = el => {
+    if (!el) return false;
+    const r = el.getBoundingClientRect();
+    if (r.width < 1 || r.height < 1) return false;
+    const hit = document.elementFromPoint(r.left + Math.min(r.width / 2, 20), r.top + r.height / 2);
+    return !!hit && (hit === el || el.contains(hit) || hit.contains(el));
+  };
+  const a = [...document.querySelectorAll('[aria-label="Open TMS Orders"]')].find(shown);
+  if (a) { a.click(); return 'Open TMS Orders link'; }
+  const t = [...document.querySelectorAll('[role="treeitem"]')]
+    .find(el => /TMS Orders/.test(el.innerText || '') && shown(el));
+  if (t) { t.click(); return 'TMS Orders tree item'; }
+  return '';
+}"""
+
+
+def _click_tms_orders(frame) -> str:
+    try:
+        return frame.evaluate(_TMS_ORDERS_JS) or ""
+    except Exception:
+        return ""
+
+
 def open_new_order(page, *, timeout: int = 60, on_event=None, create: bool = True):
     """Navigate to an empty new-order card and return the Frame it is in.
 
@@ -125,6 +154,7 @@ def open_new_order(page, *, timeout: int = 60, on_event=None, create: bool = Tru
     state = "unknown"
     orders_clicked = False          # Orders has been clicked once: from here on we are heading for the list's New
     menu_clicks = 0                 # times the Order Management menu was opened (the hidden-Orders exception)
+    tms_orders_clicks = 0           # times "TMS Orders" was clicked on the Blank Profile page
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         try:
@@ -181,6 +211,17 @@ def open_new_order(page, *, timeout: int = 60, on_event=None, create: bool = Tru
                     except Exception as e:
                         logger.warning("Clicking New failed: %s", e)
                 break
+
+            # 4. THE "BLANK PROFILE" PAGE ("My Business Central — Blank Profile", Home (1) - TMS Orders): no Orders
+            # menu and no New button — the "TMS Orders" link opens the list, whose New step 3 then clicks. Only
+            # reached when this frame shows no New (the list itself never gets here). Every 5 s, at most 4 times.
+            if tms_orders_clicks < 4 and due("tms_orders", 5):
+                how = _click_tms_orders(frame)
+                if how:
+                    tms_orders_clicks += 1
+                    state = "blank_profile"
+                    emit("home", f"On the Blank Profile page — opening TMS Orders ({how}).")
+                    break
         time.sleep(POLL_SECONDS)
 
     try:

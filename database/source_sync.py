@@ -318,7 +318,12 @@ def _sync_group(session, g, result) -> None:
     # Every container already in TMS: the shipment's values stay as they were created (only a NEW container the
     # source adds to the BL is taken in, below). Otherwise a user's "Edit all" values are kept over the source's.
     all_created = bool(shipment.containers) and all(c.tms_order_no for c in shipment.containers)
-    changed = False if all_created else _assign(shipment, manual_edits.reapply(shipment, values))
+    changed = False
+    if not all_created:
+        kept = manual_edits.reapply(shipment, values)   # `values` stays the source's: the containers compare to it
+        # a partly created BL: the containers already in TMS keep what they were created with
+        manual_edits.freeze_created(shipment, [k for k, v in kept.items() if getattr(shipment, k) != v])
+        changed = _assign(shipment, kept)
     shipment.synced_at = datetime.datetime.utcnow()
 
     existing = {c.container_no: c for c in shipment.containers}

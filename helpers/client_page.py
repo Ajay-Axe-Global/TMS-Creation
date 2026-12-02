@@ -433,10 +433,13 @@ def make_blueprint(flow_slug: str | None = None) -> Blueprint:
         try:
             client = client_or_404(session, client_slug)
             shipment = shipment_or_404(session, client, shipment_id)
+            # locked until saved: a Create of this shipment at the same moment waits, so it queues the saved values
+            session.refresh(shipment, with_for_update=True)
             if shipment.tms_status not in jobs.QUEUEABLE or not jobs.remaining(shipment):
                 return jsonify({"error": "This shipment is queued, running or fully created — it can no longer be edited."}), 409
             who = g.user.get("username") or str(g.user["user_id"])
             if body.get("reset") is True:
+                manual_edits.freeze_created(shipment, list(shipment.edits or {}))   # created containers keep theirs
                 back = manual_edits.reset(shipment)
                 for c in shipment.containers:
                     if not c.tms_order_no:

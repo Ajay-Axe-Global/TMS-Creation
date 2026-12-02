@@ -305,7 +305,7 @@ class Creation:
         now = time.monotonic()
         self._close_step(now)
         self._step = (text, now)
-        self.vat_watch(True)
+        self.msg_watch(True)
         self.emit("flow", f"{text}  ·  starts at {int(now - self.started)}s")
 
     def _close_step(self, now=None):
@@ -877,35 +877,68 @@ class Creation:
       }
       return out; }"""
 
-    # BC asks "...update the VAT Posting Groups...?" after a country is set, at a moment nobody can predict (it was seen
-    # a minute later, in the Lines step). For the whole run a watcher in the page clicks Yes in THAT dialog (and no
-    # other) the moment it appears. _VAT_WATCH_JS(true) starts it (again, when BC rebuilt the page; a running one is
-    # kept), (false) stops it; both return how many times it answered.
-    _VAT_WATCH_JS = r"""(on) => {
-      if (on && window.__pwVatObs) return window.__pwVatClicks || 0;
-      if (window.__pwVatObs) { window.__pwVatObs.disconnect(); window.__pwVatObs = null; }
-      if (!on) return window.__pwVatClicks || 0;
-      window.__pwVatClicks = window.__pwVatClicks || 0;
+    # BC shows message boxes at moments nobody can predict: "...update the VAT Posting Groups...?" after a country is
+    # set (seen a minute later, in the Lines step), "Booking Reference ... is already used in order ..." after the
+    # booking ref, and others. While one is open BC takes no input, so everything typed after it is lost. For the
+    # whole run a watcher in the page answers them the moment they appear: OK (or Close) on a message, Yes on a
+    # question. Only a real message box is touched: BC's .message-dialog with no field, list or grid in it (never the
+    # Trade Lanes / Copy Order / date picker dialogs). A question about deleting, cancelling or discarding is never
+    # answered (the Truck-row removal answers its own "Go ahead and delete?"). Every answered text is kept in the page
+    # and taken into the job log by msg_watch() at each step.
+    # _MSG_WATCH_JS(true) starts it (again, when BC rebuilt the page; a running one is kept), (false) stops it; both
+    # return {clicks, log: [[button, text] ...]} and empty the log.
+    _MSG_WATCH_JS = r"""(on) => {
+      const drain = () => { const log = window.__pwMsgLog || []; window.__pwMsgLog = [];
+        return { clicks: window.__pwMsgClicks || 0, log }; };
+      if (on && window.__pwMsgObs) return drain();
+      if (window.__pwMsgObs) { window.__pwMsgObs.disconnect(); clearInterval(window.__pwMsgTimer); window.__pwMsgObs = null; }
+      if (!on) return drain();
+      window.__pwMsgClicks = window.__pwMsgClicks || 0;
+      window.__pwMsgLog = window.__pwMsgLog || [];
+      const NEVER = /\b(delete|deleting|remove|cancel|discard|undo|revert|without saving)\b/i;
+      const label = b => (b.innerText || b.textContent || '').trim().toLowerCase();
       const check = () => {
         for (const d of document.querySelectorAll('.message-dialog')) {
           const r = d.getBoundingClientRect();
-          if (r.width < 3 || r.height < 3 || !/VAT Posting Groups/i.test(d.innerText || '')) continue;
-          const yes = [...d.querySelectorAll('button')].find(b => /^\s*yes\s*$/i.test(b.innerText || ''));
-          if (yes && !yes.dataset.pwVat) { yes.dataset.pwVat = '1'; yes.click(); window.__pwVatClicks++; }
+          if (r.width < 3 || r.height < 3) continue;
+          if (d.querySelector('input:not([type=hidden]), select, textarea, table, [role="grid"]')) continue;
+          const text = ((d.querySelector('.dialog-content') || d).innerText || '').replace(/\s+/g, ' ').trim();
+          const btns = [...d.querySelectorAll('.dialog-action-bar button, button')]
+            .filter(b => b.getClientRects().length && !b.disabled);
+          const names = btns.map(label);
+          let pick = null;
+          if (names.includes('yes')) { if (NEVER.test(text)) continue; pick = btns[names.indexOf('yes')]; }
+          else if (names.includes('ok')) pick = btns[names.indexOf('ok')];
+          else if (names.includes('close') && btns.length === 1) pick = btns[0];
+          if (!pick || pick.dataset.pwMsg) continue;
+          pick.dataset.pwMsg = '1';
+          pick.click();
+          window.__pwMsgClicks++;
+          window.__pwMsgLog.push([pick.innerText.trim(), text.slice(0, 300)]);
         }
       };
-      window.__pwVatObs = new MutationObserver(check);
-      window.__pwVatObs.observe(document.body, { subtree: true, childList: true });
+      // a short delay after a change: BC builds the box first, a click before its button is live is lost
+      let t = null;
+      window.__pwMsgObs = new MutationObserver(() => { clearTimeout(t); t = setTimeout(check, 200); });
+      window.__pwMsgObs.observe(document.body, { subtree: true, childList: true });
+      window.__pwMsgTimer = setInterval(check, 800);   // also a box BC only un-hides (no new nodes)
       check();
-      return 0; }"""
+      return drain(); }"""
 
-    def vat_watch(self, on):
+    def msg_watch(self, on):
+        """Start (or keep) / stop the message watcher, and log what it answered since the last call."""
         try:
-            n = self.f.evaluate(self._VAT_WATCH_JS, bool(on)) or 0
+            r = self.f.evaluate(self._MSG_WATCH_JS, bool(on)) or {}
         except Exception:
             return 0
-        self._vat_seen = max(getattr(self, "_vat_seen", 0), n)
-        return n
+        for button, text in r.get("log") or []:
+            vat = bool(re.search(r"VAT Posting Groups", text or "", re.I))
+            self.L("General" if vat else "Message", Field="VAT Posting Groups prompt" if vat else "TMS message",
+                   Value=text, Status=f"OK — clicked {button}, flow went on")
+            if not vat:
+                self.emit("flow", f"TMS message answered ({button}): {text[:160]}")
+        self._msg_seen = max(getattr(self, "_msg_seen", 0), r.get("clicks") or 0)
+        return r.get("clicks") or 0
 
     def general_now(self, fields):
         try:
@@ -941,7 +974,7 @@ class Creation:
         except Exception:
             pass
         how: dict[str, str] = {}
-        self.vat_watch(True)
+        self.msg_watch(True)
         try:
             try:
                 put = self.f.evaluate(self._GENERAL_PUT_JS, [[f.control, values[f.control]] for f in fields]) or {}
@@ -978,7 +1011,7 @@ class Creation:
                 self.fill(f.label, f.control, values[f.control], **opts)
             self.wait(1.0)
         finally:
-            self.vat_watch(True)                         # stays on: finish() reports how often it answered
+            self.msg_watch(True)                         # stays on: finish() reports how often it answered
         now = self.general_now(fields)
         for f in fields:
             if f.control not in how:
@@ -2992,9 +3025,9 @@ class Creation:
 
     def finish(self, stopped):
         self._close_step()
-        answered = max(self.vat_watch(False), getattr(self, "_vat_seen", 0))
+        answered = max(self.msg_watch(False), getattr(self, "_msg_seen", 0))
         if answered:
-            self.L("General", Field="VAT Posting Groups prompt", Value="Yes", Status=f"OK — answered Yes ({answered}x)")
+            self.L("Message", Field="TMS messages answered", Value=f"{answered}x", Status="OK — see the rows above")
         total = f"{time.monotonic() - self.started:.0f}s"
         self.L("Timing", Field="TOTAL", Value=total, Status="OK")
         self.emit("flow", f"⏱ Total {total}")
