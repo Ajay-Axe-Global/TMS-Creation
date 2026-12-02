@@ -9,6 +9,8 @@ assuming a path:
     ORDERS list -> click "+ New"
     BLANK PROFILE page ("My Business Central — Blank Profile", Home (1) - TMS Orders)
                 -> click "TMS Orders" (opens the Orders list), then "+ New"
+    EMPTY BLANK PROFILE (no link at all) -> the role explorer: "Van Moer Transport" -> "All Reports" -> "All" tab
+                -> GO4TMS "Order Management" -> "Orders" (Open Orders) -> "+ New"
     (an empty order card already open -> nothing to do)
 
 With create=False (a dry run) it stops on the Orders list and never clicks New — clicking
@@ -129,6 +131,41 @@ def _click_tms_orders(frame) -> str:
         return ""
 
 
+EXPLORER_AFTER = 6                 # seconds on an unknown screen before the role-explorer way (step 5) starts
+EXPLORER_EXTRA = 45                # the explorer way gets this long from its first click (five pages to load)
+_COMPANY_HOME = re.compile(r"^\s*Van Moer Transport\s*$", re.I)       # the company name button: back to Home
+_ALL_REPORTS = re.compile(r"^\s*All Reports\s*$", re.I)
+_ALL_TAB = re.compile(r"^Show features for all", re.I)               # the explorer's "All" tab
+_ORDER_MGMT_NODE = re.compile(r"^\s*Order Management\s*$", re.I)
+_OPEN_ORDERS = re.compile(r"^\s*Open Orders\s*$", re.I)               # the "- Orders" item under Order Management
+_EXPLORER_MAX = {"open_orders": 3, "order_mgmt": 3, "all_tab": 2, "all_reports": 2, "home": 2}
+
+
+def _explorer_step(frame, done: dict):
+    """The furthest role-explorer step showing in this frame: (kind, element, message), or None. The furthest first,
+    so a page further along is never sent back; Home / All Reports are not clicked again once Orders was opened."""
+    def ok(kind):
+        return done.get(kind, 0) < _EXPLORER_MAX[kind]
+    el = _first_visible(frame, ("treeitem",), _OPEN_ORDERS)
+    if el is not None:
+        return ("open_orders", el, "Role explorer — opening Orders.") if ok("open_orders") else None
+    el = _first_visible(frame, ("treeitem",), _ORDER_MGMT_NODE)
+    if el is not None:                                   # the first one is GO4TMS's (the second, CS WH's, is the same)
+        return ("order_mgmt", el, "Role explorer — expanding Order Management.") if ok("order_mgmt") else None
+    if done.get("open_orders"):
+        return None                                      # Orders was opened: the list is loading, never go back
+    el = _first_visible(frame, ("tab",), _ALL_TAB)
+    if el is not None:
+        return ("all_tab", el, "Role explorer — showing All.") if ok("all_tab") else None
+    el = _first_visible(frame, ("menuitem", "link", "button"), _ALL_REPORTS)
+    if el is not None:
+        return ("all_reports", el, "Opening All Reports (the role explorer).") if ok("all_reports") else None
+    el = _first_visible(frame, ("button", "link", "menuitem"), _COMPANY_HOME)
+    if el is not None and ok("home"):
+        return ("home", el, "Empty start page — clicking Van Moer Transport (Home).")
+    return None
+
+
 def open_new_order(page, *, timeout: int = 60, on_event=None, create: bool = True):
     """Navigate to an empty new-order card and return the Frame it is in.
 
@@ -155,6 +192,8 @@ def open_new_order(page, *, timeout: int = 60, on_event=None, create: bool = Tru
     orders_clicked = False          # Orders has been clicked once: from here on we are heading for the list's New
     menu_clicks = 0                 # times the Order Management menu was opened (the hidden-Orders exception)
     tms_orders_clicks = 0           # times "TMS Orders" was clicked on the Blank Profile page
+    started = time.monotonic()      # the role-explorer way (step 5) only starts once nothing else has worked a while
+    explorer: dict[str, int] = {}   # step 5: clicks per kind (home, all_reports, all_tab, order_mgmt, open_orders)
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         try:
@@ -221,6 +260,27 @@ def open_new_order(page, *, timeout: int = 60, on_event=None, create: bool = Tru
                     tms_orders_clicks += 1
                     state = "blank_profile"
                     emit("home", f"On the Blank Profile page — opening TMS Orders ({how}).")
+                    break
+
+            # 5. THE EMPTY "BLANK PROFILE" PAGE (some users): no Orders menu, no New, no TMS Orders link. The way in
+            # is the role explorer: "Van Moer Transport" (home) -> "All Reports" -> the "All" tab -> GO4TMS
+            # "Order Management" (expand) -> "Open Orders" -> the Orders list, whose New step 3 clicks.
+            # Only after EXPLORER_AFTER s with no known screen (a list still loading is never sent home), then the
+            # furthest step that is showing is taken; each kind a few times at most.
+            if time.monotonic() - started >= EXPLORER_AFTER or explorer:
+                step = _explorer_step(frame, explorer)
+                if step:
+                    kind, el, message = step
+                    if due("explorer_" + kind, 3):
+                        if not explorer:                 # first explorer click: give the way in its own time
+                            deadline = max(deadline, time.monotonic() + EXPLORER_EXTRA)
+                        explorer[kind] = explorer.get(kind, 0) + 1
+                        state = "explorer"
+                        emit("home", message)
+                        try:
+                            el.click(timeout=5000)
+                        except Exception as e:
+                            logger.warning("Explorer click (%s) failed: %s", kind, e)
                     break
         time.sleep(POLL_SECONDS)
 

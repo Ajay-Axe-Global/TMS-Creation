@@ -362,6 +362,9 @@ class ShipmentContainer(Base):
     depot_out_reference = Column(String(120), nullable=True)
     remarks = Column(String(255), nullable=True)
 
+    # This container's own ITOS no. (the source gives each container of a BL its own; the shipment keeps the first)
+    itos_no = Column(String(120), nullable=True)
+
     # TMS result: this container's own order number, and the File No. of the batch it was created in (containers
     # created together share one File No.; a BL can be created in several batches, so in several File Nos.)
     tms_order_no = Column(String(60), nullable=True)
