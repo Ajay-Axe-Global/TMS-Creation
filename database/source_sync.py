@@ -337,6 +337,7 @@ def _sync_group(session, g, result) -> None:
         seen.add(cn)
         # what this container says; a value that is the shipment's too is not stored again (empty = the shipment's)
         cvals = {k: r[k] for k in CONTAINER_FIELDS}
+        cvals["itos_no"] = r["itos_no"]                  # always its own: each container of a BL can have its own ITOS
         for col in PER_CONTAINER:
             v = r["_v"][col]
             cvals[col] = v if v is not None and not _same(v, values[col]) else None
@@ -347,7 +348,10 @@ def _sync_group(session, g, result) -> None:
             changed = True
             if shipment.tms_status == "done":            # a new container on a BL whose others are all created
                 shipment.tms_status = "partial"
-        elif c.tms_order_no:                             # created in TMS: never changed by a sync
+        elif c.tms_order_no:                             # created in TMS: never changed by a sync —
+            if not c.itos_no and r["itos_no"]:           # except its ITOS no. when it has none yet (shown only)
+                c.itos_no = r["itos_no"]
+                changed = True
             continue
         elif _assign(c, manual_edits.reapply(c, cvals)):
             result["containers"]["updated"] += 1

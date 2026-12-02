@@ -76,7 +76,7 @@ SEARCH_SHIPMENT = (Shipment.itos_no, Shipment.client_ref, Shipment.tms_customer_
                    Shipment.depot_in_address, Shipment.depot_out_address)
 SEARCH_CONTAINER = (ShipmentContainer.container_no, ShipmentContainer.tms_customer_ref, ShipmentContainer.forwarder,
                     ShipmentContainer.container_type, ShipmentContainer.seal_no, ShipmentContainer.tms_order_no,
-                    ShipmentContainer.tms_file_no,
+                    ShipmentContainer.tms_file_no, ShipmentContainer.itos_no,
                     ShipmentContainer.goods, ShipmentContainer.depot_out_address)
 
 
@@ -284,6 +284,7 @@ def make_blueprint(flow_slug: str | None = None) -> Blueprint:
                         "depot_in_reference_own": bool(c.depot_in_reference),
                         "tms_order_no": c.tms_order_no,
                         "tms_file_no": c.tms_file_no,
+                        "itos_no": c.itos_no or s.itos_no,       # its own ITOS, else the shipment's
                         "edited": manual_edits.marks(c),
                         **_container_values(c, s),
                     } for c in s.containers],

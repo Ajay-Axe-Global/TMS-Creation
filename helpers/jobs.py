@@ -160,6 +160,7 @@ def build_payload(session, client: Client, shipment: Shipment, container_nos=Non
                                 shipment.depot_out_date, problems, "Depot out"),
         },
         "containers": [{"id": c.id, "container_no": c.container_no, "container_type": c.container_type,
+                        "itos_no": c.itos_no,              # its own ITOS (None = the shipment's): Booking Ref etc.
                         "seal_no": c.seal_no, "goods": c.goods, "qty": _num(c.qty),
                         "gross_weight": _num(c.gross_weight), "net_weight": _num(c.net_weight),
                         **_own_values(c),

@@ -51,7 +51,26 @@ CONTAINER_TYPES: dict[str, tuple[str, list[str]]] = {
     "40FTPW":     ("40FR PALLET WIDE", []),
     "40HC":       ("40 HC High Cube", ["40 HC", "40'HC", "40HQ", "40 HQ", "40 HIGH CUBE", "40HCDV"]), # source: 40HC, "40 HC"
     "40HC HT":    ("40 FT Heavy Tested", []),
-    "40HC RF":    ("40 HC Reefer", ["40H.REEFER", "40HR", "40RH", "40 HC REEFER", "40 REEFER HC"]),  # source: 40H.REEFER (Fuji)
+    "40HC NOR":   ("40 HC High Cube Non Op Reefer", ["40HC NON OPERATED REEFER", "40 HC NOR"]),
+    "40HC OT":    ("40 HC High Cube Open Top", ["40HC OPEN TOP", "40 HC OPEN TOP"]),
+    "40HC PW":    ("40HC PW", ["40 HC PALLET WIDE"]),
+    "40HC RF":    ("40 FT High Cube Reefer", ["40H.REEFER", "40HR", "40RH", "40 HC REEFER", "40 REEFER HC",   # source: 40H.REEFER (Fuji)
+                                              "40 HC Reefer"]),
+    "40HG":       ("40HG HANGTAINER", ["40 HANGTAINER"]),
+    "40HT":       ("40 HT Heavy tested", []),
+    "40NOR":      ("40 NON OPERATED REEFER", []),
+    "40OT":       ("40 FT Open Top", ["40 OPEN TOP", "40FT OT", "40FT OPEN TOP"]),
+    "40RF":       ("40 FT Reefer", ["40RE", "40 REEFER", "40FT REEFER"]),
+    "40RT":       ("40 REEFER TOP", []),
+    "40SO":       ("40 FT SHIPPERS OWND", ["40SOC", "40 SOC", "40 SHIPPERS OWNED"]),
+    "40T":        ("40T TANK CONTAINER", ["40TK", "40 TANK"]),
+    "45 HC PW":   ("45 FT HC PW", []),
+    "45 HC RF":   ("45 HCRF HIGH CUBE REEFER", []),
+    "45FT":       ("45 FT Standard", ["45'", "45DV", "45 STANDARD"]),
+    "45HC":       ("45 HC High Cube", ["45HQ", "45 HIGH CUBE"]),
+    "45HC PW":    ("45 HC PW", []),
+    "45HC RF":    ("45HC REEFER", []),
+    "45RF":       ("45 FT REEFER", ["45 REEFER"]),
 }
 
 

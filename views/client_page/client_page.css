@@ -416,3 +416,6 @@ td.route-own { color: var(--accent); font-weight: 600; }
 .pv-depot-hint { margin-top: 8px; font-size: 12px; color: var(--accent); }
 /* the confirm / message dialogs (static/js/theme.js) open ON TOP of this page's panels (Preview, Attach ... are 110) */
 .ui-overlay { z-index: 200; }
+
+/* ITOS of a folded BL whose containers have their own ITOS numbers: "VMR731446 +4" */
+.itos-more { font-size: 0.85em; opacity: 0.7; margin-left: 2px; }

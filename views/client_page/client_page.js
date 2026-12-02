@@ -245,6 +245,15 @@
     // Values the source gives each container of a BL separately: the container's own, else the shipment's. A value
     // that is the container's own is bright; one it shares with the shipment is dimmed on the continuation rows.
     const per = (c, s, k) => c ? c[k] : s[k];
+    // ITOS: each container of a BL can have its own. A folded BL shows the first and "+n" for the others (all of them
+    // on hover); an open BL shows each container's own — bright when it is not the shipment's (first) one.
+    const itosCell = (s, c, folded) => {
+      const all = [...new Set(s.containers.map(x => x.itos_no).filter(Boolean))];
+      if (folded && all.length > 1)
+        return `<td class="mono nowrap" data-label="ITOS" title="${esc(all.join(", "))}">${esc(all[0])} <span class="itos-more">+${all.length - 1}</span></td>`;
+      const v = (c && c.itos_no) || s.itos_no;
+      return cell("ITOS", v, v && v !== s.itos_no ? "mono nowrap" : "mono ship nowrap");
+    };
     const cls = (c, k, base) => c && c.own && c.own.includes(k) ? base : (base + " ship").trim();
     $("rows").innerHTML = shown.map(s => {
       const all = s.containers.length ? s.containers : [null];    // a shipment with no containers still shows
@@ -263,7 +272,7 @@
           <td class="num-cell" data-label="S.No">${edDot(s, c, first, multi && !open)}${n}</td>
           ${routeCell("Customer No", s.customer_no, s.route_customer_own, s)}
           ${routeCell("Trade Lane", s.tradelane_no, s.route_lane_own, s)}
-          ${cell("ITOS", s.itos_no, "mono ship")}
+          ${itosCell(s, c, multi && !open)}
           ${cell("Intris No", s.intris_no, "mono ship nowrap")}
           ${cell("Product", per(c, s, "product"), cls(c, "product", "nowrap"))}
           ${cell("Client Ref", per(c, s, "client_ref"), cls(c, "client_ref", ""), m("client_ref"))}
