@@ -81,6 +81,9 @@ def _checkpoint(db, job_id: int, kind: str, value: str) -> None:
         job.stage = "created"
     else:
         shipment.tms_file_no = value
+        for c in _batch(job):                            # an order already saved (a batch of one) gets it at once
+            if c.tms_order_no and not c.tms_file_no:
+                c.tms_file_no = value
         job.stage = "copied"
     db.commit()
     label = "TMS order no." if kind == "tms_no" else "File No."

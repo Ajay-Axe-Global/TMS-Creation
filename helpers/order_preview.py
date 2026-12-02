@@ -42,9 +42,8 @@ def _diff_columns(d: dict, containers: list) -> list[tuple[str, callable, str]]:
     ]
     s = lambda v: "" if v is None else str(v)
     # a column only when some container would really be corrected (an empty own value keeps the first order's)
-    clearable = {"ADR Description", "Description 2", "Unload Ref"}     # emptied on a copy that has no value of its own
     return [(label, get, s(first)) for label, get, first in cols
-            if any((s(get(c)) or label in clearable) and s(get(c)) != s(first) for c in containers)]
+            if any((s(get(c)) or label in _CLEARED) and s(get(c)) != s(first) for c in containers)]
 
 
 _CLEARED = {"ADR Description", "Description 2", "Unload Ref"}   # empty on a copy = emptied there, not "as the first order"

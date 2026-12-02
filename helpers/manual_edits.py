@@ -183,6 +183,17 @@ def reapply(obj, values: dict) -> dict:
     return out
 
 
+def freeze_created(shipment, columns) -> None:
+    """The shipment's values in `columns` are about to change on a partly created BL: a container already created in
+    TMS keeps showing what it was created with — a value it took from the shipment is first copied onto it."""
+    for c in shipment.containers:
+        if not c.tms_order_no:
+            continue
+        for column in columns:
+            if hasattr(type(c), column) and getattr(c, column) is None:
+                setattr(c, column, getattr(shipment, column))
+
+
 def reset(obj) -> list[str]:
     """Back to what the source says (the last value a sync gave). Returns the columns put back."""
     back = []
@@ -233,7 +244,11 @@ def apply(shipment, body: dict, by: str) -> list[str]:
             vals[column] = parse(column, text)
         cont_vals[c] = vals
 
-    # 2. save
+    # 2. save (the containers already created keep their values; the remarks may follow the dates)
+    moving = [c for c, v in ship_vals.items() if getattr(shipment, c) != v]
+    if {"vgm_closing_date", "closing_date"} & set(moving):
+        moving.append("remarks")
+    freeze_created(shipment, moving)
     changed = []
     for column, value in ship_vals.items():
         if set_value(shipment, column, value, by):
