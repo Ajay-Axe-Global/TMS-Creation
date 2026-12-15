@@ -45,6 +45,7 @@ import urllib.request
 from database.db import SessionLocal
 from database.models import TmsJob
 from helpers import jobs, tms_login
+from helpers.best_effort import ignored
 
 logger = logging.getLogger("browser_pool")
 
@@ -150,8 +151,8 @@ class PoolBrowser:
                     self.proc.wait(timeout=8)
                 except subprocess.TimeoutExpired:
                     self.proc.kill()
-        except Exception:
-            pass
+        except Exception as exc:
+            ignored(logger, "stopping a pool browser", exc)
         shutil.rmtree(self.profile_dir, ignore_errors=True)
 
 
@@ -386,8 +387,8 @@ class BrowserPool(threading.Thread):
                     finally:
                         try:
                             browser.close()            # only drops this connection; the pool owns the process
-                        except Exception:
-                            pass
+                        except Exception as exc:
+                            ignored(logger, "closing the connection to a pool browser", exc)
             except Exception as e:                     # could not even connect / browser died under the job
                 logger.exception("pool: job %s lost its browser", job_id)
                 self._after_crash(job_id, b, e)

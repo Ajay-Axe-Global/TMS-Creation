@@ -162,6 +162,9 @@ class User(Base):
     role = Column(String(20), nullable=False, default="user")  # "admin" | "user"
     is_active = Column(Boolean, nullable=False, default=True)
     created_at = Column(DateTime, default=utcnow, nullable=False)
+    # Raised to end every session of the user at once (helpers/jwt_utils.end_other_sessions). NULL = 0. Nullable so
+    # database/db.py adds it to an existing users table by itself.
+    session_epoch = Column(Integer, nullable=True)
 
     grants = relationship("UserClientAccess", back_populates="user", cascade="all, delete-orphan")
     tms_credential = relationship("TmsCredential", back_populates="user", uselist=False,

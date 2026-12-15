@@ -9,7 +9,7 @@ import sys
 
 from database.db import SessionLocal, init_db
 from database.models import User
-from helpers.jwt_utils import hash_password
+from helpers.jwt_utils import end_other_sessions, hash_password
 
 
 def main():
@@ -28,6 +28,7 @@ def main():
             sys.exit(f'"{username}" is not an admin — use the admin panel for normal users.')
         user.password_hash = hash_password(password)
         user.is_active = True
+        end_other_sessions(user)    # a session from before the reset stops working
         session.commit()
         print(f'Password reset for admin "{username}".')
     finally:

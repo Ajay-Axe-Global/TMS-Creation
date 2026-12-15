@@ -38,13 +38,8 @@
     const password = document.getElementById("password").value;
 
     try {
+      // The server sets the session cookie (HttpOnly) and refuses an account with no client assigned.
       const data = await api("/api/auth/login", { method: "POST", body: { username, password } });
-      Auth.token = data.token;
-
-      if (data.role !== "admin" && !(data.grants || []).length) {
-        Auth.token = null;
-        throw new Error("This account has no client assigned. Contact an admin.");
-      }
       window.location.href = home(data.role);
     } catch (err) {
       errorBox.textContent = err.message;
@@ -54,8 +49,5 @@
     }
   });
 
-  // Already signed in? Skip the form.
-  if (Auth.token) {
-    api("/api/auth/me").then(me => { window.location.href = home(me.role); }).catch(() => {});
-  }
+  // Already signed in? The server sends a signed-in visitor of /login to their home page itself.
 })();

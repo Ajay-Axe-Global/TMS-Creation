@@ -4,7 +4,6 @@
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <script src="/auth/client.js"></script>
-<script>if (!Auth.token) location.replace("/login");</script>
 <title>TMS Platform — Emvia</title>
 <link rel="preconnect" href="https://fonts.googleapis.com" />
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -31,7 +30,7 @@
     <a class="back-link" id="back-link" href="/dashboard">← Back</a>
     <div class="page-header">
       <h1 id="client-title">Emvia</h1>
-      <p>One row per container — containers of the same ITOS number are grouped. Select shipments and click Create; use Attach to add documents (ANDER, CUSTOMS, DN).</p>
+      <p>One row per container — containers of the same ITOS number are grouped. Select shipments and click Create; use Attach to add documents (ANDER, CUSTOMS, DN, ORDER).</p>
     </div>
 
     <div class="notice" id="call-banner" role="status"></div>
@@ -185,6 +184,18 @@
   </div>
 
   <script src="/static/js/video_player.js"></script>
-  <script src="/views/client_page/client_page.js"></script>
+  <!-- the page script, one file per part; plain scripts sharing one scope, so the ORDER matters (main.js last) -->
+  <script src="/views/client_page/js/state.js"></script>
+  <script src="/views/client_page/js/table.js"></script>
+  <script src="/views/client_page/js/selection.js"></script>
+  <script src="/views/client_page/js/create_sync.js"></script>
+  <script src="/views/client_page/js/attach.js"></script>
+  <script src="/views/client_page/js/preview_html.js"></script>
+  <script src="/views/client_page/js/edit_route.js"></script>
+  <script src="/views/client_page/js/edit_all.js"></script>
+  <script src="/views/client_page/js/columns.js"></script>
+  <script src="/views/client_page/js/preview.js"></script>
+  <script src="/views/client_page/js/table_events.js"></script>
+  <script src="/views/client_page/js/main.js"></script>
 </body>
 </html>

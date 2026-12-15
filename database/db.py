@@ -34,9 +34,9 @@ class SchemaMismatch(RuntimeError):
 
 
 def _check_schema() -> None:
-    """The models are the one definition of the schema: create_all() builds every table with every column and
-    constraint. It never alters an existing table, so a database that is missing a table column (or has one
-    the models no longer have) is refused here with a clear message instead of failing later inside a query."""
+    """The models are the one definition of the schema. New tables and new nullable columns are created on start
+    (_auto_upgrade); anything else (a required column, a removed or renamed column) is refused here with a clear
+    message instead of failing later inside a query."""
     insp = inspect(engine)
     problems = []
     for table in Base.metadata.sorted_tables:
@@ -49,28 +49,28 @@ def _check_schema() -> None:
     if problems:
         raise SchemaMismatch(
             "The app database does not match database/models.py (" + "; ".join(problems) + "). "
-            "New nullable columns are added automatically; this change is not one of them — alter the table "
-            "by hand (or drop it so it is created fresh), then start again.")
+            "New tables and new nullable columns are added automatically; this change is not one of them. Make it "
+            "nullable=True, or alter the table by hand, then start again.")
 
 
-def _add_new_columns() -> list[str]:
+def _add_new_columns(conn) -> list[str]:
     """create_all() never alters an existing table. A column added to the models later that may be empty (nullable,
     no default) is safe to add in place: existing rows just get NULL. Those are added here; anything else (a
     required column, a type change, a removed column) is still left to _check_schema() to refuse."""
-    insp = inspect(engine)
+    insp = inspect(conn)
     tables = set(insp.get_table_names())
     added = []
-    with engine.begin() as conn:
-        for table in Base.metadata.sorted_tables:
-            if table.name not in tables:
+    for table in Base.metadata.sorted_tables:
+        if table.name not in tables:
+            continue
+        have = {c["name"] for c in insp.get_columns(table.name)}
+        for col in table.columns:
+            if col.name in have or not col.nullable or col.primary_key or col.server_default is not None:
                 continue
-            have = {c["name"] for c in insp.get_columns(table.name)}
-            for col in table.columns:
-                if col.name in have or not col.nullable or col.primary_key or col.server_default is not None:
-                    continue
-                kind = col.type.compile(dialect=engine.dialect)
-                conn.execute(text(f'ALTER TABLE "{table.name}" ADD COLUMN IF NOT EXISTS "{col.name}" {kind}'))
-                added.append(f"{table.name}.{col.name}")
+            kind = col.type.compile(dialect=conn.dialect)
+            guard = "IF NOT EXISTS " if conn.dialect.name == "postgresql" else ""
+            conn.execute(text(f'ALTER TABLE "{table.name}" ADD COLUMN {guard}"{col.name}" {kind}'))
+            added.append(f"{table.name}.{col.name}")
     if added:
         logger.info("Added new column(s) to the app database: %s", ", ".join(added))
     return added
@@ -89,16 +89,19 @@ _UPGRADES = (
 )
 
 
-def _upgrade() -> None:
-    with engine.begin() as conn:
+def _auto_upgrade(conn) -> None:
+    """On every start: every table the models have and the database does not is created with all its columns, a new
+    nullable column is added to an existing table, and the key changes above are applied. Only adds, never drops."""
+    Base.metadata.create_all(bind=conn)
+    _add_new_columns(conn)
+    if conn.dialect.name == "postgresql":
         for sql in _UPGRADES:
             conn.execute(text(sql))
 
 
 def init_db() -> None:
-    """Create every table (all columns, keys and constraints) that does not exist yet, add new nullable columns to
-    existing tables, apply the key changes, then verify the rest."""
-    Base.metadata.create_all(bind=engine)
-    _add_new_columns()
-    _upgrade()
+    """Bring the app database up to date on start: new tables with all their columns, new nullable columns on existing
+    tables, the key changes above; then verify the rest matches the models."""
+    with engine.begin() as conn:
+        _auto_upgrade(conn)
     _check_schema()

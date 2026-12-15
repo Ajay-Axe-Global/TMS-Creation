@@ -32,6 +32,7 @@ def _diff_columns(d: dict, containers: list) -> list[tuple[str, callable, str]]:
     cols += [
         ("Other rows booked", lambda c: c.get("otherFrom"), other.get("bookedFrom")),
         ("Unload Ref", lambda c: c.get("unloadWhRef"), d.get("unloadWhRef")),
+        *((f"{a} Ref", (lambda c, a=a: (c.get("rowRefs") or {}).get(a)), r) for a, r in (d.get("rowRefs") or {}).items()),
         ("Good No.", lambda c: c.get("goodNo"), cargo.get("goodNo")),
         ("Quantity", lambda c: c.get("quantity"), cargo.get("quantity")),
         ("Gross Weight", lambda c: c.get("grossWeight"), cargo.get("grossWeight")),
@@ -155,7 +156,9 @@ def preview(session, client, shipment, container_nos=None) -> dict:
                    "booked_from": ln["bookedFrom"], "booked_until": ln["bookedUntil"],
                    "note": ln.get("addressNote") or ""} for ln in d["lines"]]
                  + ([{"row": "UNLOAD WH", "address_no": "", "ref": d["unloadWhRef"], "booked_from": "",
-                      "booked_until": "", "note": "", "ref_only": True}] if d.get("unloadWhRef") is not None else []),
+                      "booked_until": "", "note": "", "ref_only": True}] if d.get("unloadWhRef") is not None else [])
+                 + [{"row": a, "address_no": "", "ref": r, "booked_from": "", "booked_until": "", "note": "",
+                     "ref_only": True} for a, r in (d.get("rowRefs") or {}).items()],
         "other_rows": ({"from": d["otherLines"].get("bookedFrom", ""), "until": d["otherLines"].get("bookedUntil", "")}
                        if d.get("otherLines") else None),
         "cargo": [{"good_no": c.get("goodNo"), "quantity": c.get("quantity"), "gross_weight": c.get("grossWeight"),

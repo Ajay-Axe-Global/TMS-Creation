@@ -1,6 +1,6 @@
 """
 Emvia — what is typed into TMS, and in which format. The functions below decide the final text of every field; where
-it is typed and the browser work are shared by every customer (helpers/order_builder.py, helpers/tms_creation.py).
+it is typed and the browser work are shared by every customer (helpers/order_builder.py, helpers/tms_creation/).
 `v` is one container's values (see helpers/order_builder.py); a field that is not returned stays empty.
 """
 from helpers import client_page

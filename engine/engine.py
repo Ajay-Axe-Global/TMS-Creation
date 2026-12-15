@@ -42,6 +42,9 @@ class MappingFlow:
             out["OTHERS"] = {"bookedFrom": date, "bookedUntil": date if self.settings["others_until_same"] else ""}
         if "lines.unload_wh.ref" in self.rows:
             out["UNLOAD WH"] = {"ref": self._text("lines.unload_wh.ref", v)}
+        for block, action in catalog.REF_ROWS.items():          # UNCOUPLE / COUPLE: only their Order Line Ref 1
+            if f"lines.{block}.ref" in self.rows:
+                out[action] = {"ref": self._text(f"lines.{block}.ref", v)}
         return out
 
     def cargo(self, v) -> dict:

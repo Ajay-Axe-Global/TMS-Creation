@@ -16,7 +16,7 @@ Everything a job types comes from **our own DB**; the source is only read when a
 | Mapping (per client, in the DB) | Admin > Clients > Mapping (`engine/`) | Decides the **text** of each field |
 | …or a client file | `clients/<slug>/<slug>.py` | The same, in code (used when the client has no published mapping) |
 | Builder | `helpers/order_builder.py` | Decides **where** each value goes; per-container differences |
-| Flow | `helpers/tms_creation.py` | Knows **how to type it** in TMS (selectors) |
+| Flow | `helpers/tms_creation/` | Knows **how to type it** in TMS (selectors); one module per step, assembled in `flow.py` |
 
 Nothing in `helpers/` is per client. A **published mapping wins**; otherwise `clients/<slug>/` is used
 (`helpers/flows.py`).
@@ -27,7 +27,11 @@ Nothing in `helpers/` is per client. A **published mapping wins**; otherwise `cl
 |---|---|
 | Source row → our DB | `database/source_sync.py` |
 | DB tables (the schema) | `database/models.py` |
-| Start-up schema upgrade | `database/db.py` (`init_db`), same as SQL in `database/upgrade.sql` |
+| Schema on start | `database/db.py` (`init_db`): new tables and new nullable columns are created automatically; same as SQL in `database/upgrade.sql` |
+| Sign-in, session cookie, access checks | `routes/auth_routes.py`, `helpers/jwt_utils.py`, `helpers/decorators.py`, `auth/client.js` |
+| Admin page | `admin/templates/dashboard.html`, scripts in `admin/js/`, API in `routes/admin/`, logic in `admin/service/` |
+| "Edit all" values (kept over syncs) | `helpers/manual_edits.py` |
+| Best-effort browser steps (logged, never silent) | `helpers/best_effort.py` |
 | DB → job snapshot | `helpers/jobs.py` (`build_payload`) |
 | Every TMS field, the mapping's source values, recipes | `engine/catalog.py`, `engine/recipe.py`, `engine/store.py` |
 | Customer no. / trade lane rules | `helpers/tradelanes.py` |
@@ -35,7 +39,7 @@ Nothing in `helpers/` is per client. A **published mapping wins**; otherwise `cl
 | Goods name → TMS goods code | `helpers/goods.py` (table: Admin > Goods) |
 | Container type → TMS container type code | `helpers/container_types.py` (code, TMS description, source spellings; an unknown type stops the shipment) |
 | Carrier name → TMS carrier code | `helpers/carriers.py` (table: Admin > Carriers) |
-| Client page (shared by all clients) | `helpers/client_page.py`, `views/client_page/` |
+| Client page (shared by all clients) | `helpers/client_page/` (blueprint + route groups), `views/client_page/` (page; scripts in `js/`) |
 | Preview (what Create would type) | `helpers/order_preview.py` |
 | Job queue / worker / browser pool | `helpers/jobs.py`, `helpers/tms_worker.py`, `helpers/browser_pool.py` |
 | Screen recordings | `helpers/job_video.py` |
@@ -50,6 +54,7 @@ Nothing in `helpers/` is per client. A **published mapping wins**; otherwise `cl
 | Sync | Loads this client's latest shipments from the source |
 | **Columns** | Each user hides the columns a client doesn't use (remembered in that browser, per client); **Show all** brings them back |
 | **Edit** | Sets the **Intris no.** (column after ITOS) and/or the **customer no. / trade lane** of the selected shipments: pick one of the client's pairs from Admin, or **Type another**. Saved on the shipment (`shipments.route_*`), wins over the Admin rule, never overwritten by a sync. Marked ✎ in the table; **Reset to rule** clears it. **Keep as it is** changes only the Intris no. Both are mapping values too (`intris_no`; `product` is reserved for later). Only for shipments not queued / created; every change is in the audit log |
+| **Edit all values** | In the Edit dialog when **one** shipment is selected: every shipment value (ITOS no., client ref, carrier, dates, depots …) and each container's own values, for when the source is not up to date yet. Typed values are marked ✎ and kept over later syncs; **Reset to source** takes the source's values again (`helpers/manual_edits.py`) |
 | **Preview** | Read-only: shows exactly what Create would type (General, Lines, Goods, Remarks). With several containers, a drawer lists each container and the values that differ from the first order |
 | Create | Queues one job per shipment. Shipments with a problem (no trade lane, unknown goods …) are skipped with the reason |
 | Attach | Documents per type (ANDER, CUSTOMS, DN) are uploaded to the order |
@@ -147,7 +152,7 @@ must equal the slug of the client name in Admin (`Emvia - NNRC` → `emvia`).
 |---|---|---|
 | 1 | `database/source_sync.py` | Add the source column to `COLUMNS`; map it in `SHIPMENT_MAP` (per shipment, also per container automatically) or `CONTAINER_FIELDS`. Numbers that are summed for duplicate container rows go in `WEIGHTS` |
 | 2 | `database/models.py` | Add the column to `Shipment` (and `ShipmentContainer` if containers can differ), `nullable=True` |
-| 3 | `database/upgrade.sql` | Add the same `ALTER TABLE … ADD COLUMN IF NOT EXISTS` line |
+| 3 | `database/upgrade.sql` | Add the same `ALTER TABLE … ADD COLUMN IF NOT EXISTS` line (the app adds the column itself on start; the script is for a DB admin) |
 | 4 | `helpers/jobs.py` | Add it to the payload in `build_payload` (per-container values also in `OWN_VALUES`) |
 | 5 | `engine/catalog.py` | Add `(name, label, kind)` to `SOURCE_VALUES`: the mapping dropdown offers it, client files get `v.<name>` |
 
@@ -164,15 +169,40 @@ must equal the slug of the client name in Admin (`Emvia - NNRC` → `emvia`).
 
 ---
 
+## Working on the code
+
+**Sign-in.** The session lives only in an HttpOnly cookie (`tms_session`); nothing is kept in `localStorage`. Every
+request that changes something (POST, PUT, DELETE) must carry the header `X-Requested-With: tms`. `api()` and
+`authFetch()` in `auth/client.js` add it, so use them for every call. Pages are checked on the server and redirect to
+the login when the session is gone. Changing a user's role or password, or deactivating them, ends their other
+sessions (`users.session_epoch`).
+
+**Page scripts.** The Admin page and the client page are plain scripts in `admin/js/` and `views/client_page/js/`,
+loaded in a fixed order by `admin/templates/dashboard.html` and `views/client_page/index.html`. They share one scope:
+a name declared in one file is used by the others. **The order of the `<script>` tags matters.** Code that runs while
+the page loads may only use what earlier files declare; event handlers may use anything. Put new code in the module
+it belongs to (each file says at the top what it holds).
+
+**Python packages.** `helpers/tms_creation/`, `helpers/client_page/`, `admin/service/` and `routes/admin/` are split
+by topic; their `__init__.py` re-exports the public names, so `from helpers.tms_creation import create_order` and
+`service.<name>` keep working.
+
+**Errors.** Never `except Exception: pass`. A browser step that may fail harmlessly (closing a pop-up that has already
+gone) uses `ignored(logger, "what it does", exc)` from `helpers/best_effort.py`: an expected Playwright error is logged
+at DEBUG, anything else (most likely a bug) as a WARNING with its traceback in `logs/app.log`. Anything else catches
+only the error it expects.
+
+---
+
 ## Deploying to production
 
-The app upgrades the database itself on start (`database/db.py` → `init_db`):
+The app brings the database up to date itself on start (`database/db.py` → `init_db`):
 
-- new tables are created; new **nullable** columns are added to existing tables (`ADD COLUMN IF NOT EXISTS`);
-- the known index changes in `_UPGRADES` are applied;
-- then the schema is checked against `database/models.py` — a missing column stops the start with a clear message.
+- new tables are created with all their columns; new **nullable** columns are added to existing tables
+  (`ADD COLUMN IF NOT EXISTS`); the known index changes in `_UPGRADES` are applied;
+- then the schema is checked against `database/models.py`: anything still missing stops the start with a clear message.
 
-**Nothing is dropped or deleted** — existing rows keep their data and get empty values in new columns.
+**Nothing is dropped or deleted**: existing rows keep their data and get empty values in new columns.
 
 Steps:
 
@@ -181,10 +211,10 @@ Steps:
 3. Users hard-refresh the page (Ctrl+F5).
 
 Only if the app's DB user may **not** `ALTER TABLE`: run `database/upgrade.sql` once as a DB admin
-(`psql -h <host> -U <user> -d <db> -f database/upgrade.sql`; safe to run more than once; the check query at the end
-lists the columns).
+(`psql -h <host> -U <user> -d <db> -f database/upgrade.sql`; safe to run more than once).
 
-A required column, a type change or a removed column is never done automatically: alter that table by hand.
+A required column, a type change, a renamed or removed column is never done automatically: alter that table by hand.
+
 Never run `database/seed_sample.py` on production (it is sample data and deletes shipments).
 
 ---
@@ -200,10 +230,16 @@ Never run `database/seed_sample.py` on production (it is sample data and deletes
 | `TMS_HEADLESS` | `0` = browser window visible (testing), `1` = hidden (server) |
 | `TMS_BROWSERS`, `TMS_SLOTS` | Browsers in the pool × job slots each (default 3 × 3 = 9 jobs at once) |
 | `TMS_COPY_WAIT` | Seconds to wait for TMS to finish the copies after OK in Copy Order (default 180) |
+| `TMS_UNLOAD_ADDRESS_NO` | Address No. typed on a Lines row named UNLOAD that TMS left empty (default 1759; empty = off, the run then stops before the copy) |
 | `TMS_DATE_FORMAT` | How TMS reads dates (default `dmy` = day/month/year, as TMS shows them; `mdy` only for a TMS set to month-first) |
 | `TMS_DECIMAL_SEP` | `,` or `.`: how quantities / weights are typed (`24500,5`). Empty = read from the cargo grid (a cell like `0,00`), else `,` |
 | `DEFAULT_DEPOT_ADDRESS_NO` | Address no. used for a depot not in Admin > Addresses (default `75121`) |
-| `JWT_SECRET`, `CREDENTIALS_KEY` | Login tokens and the encryption of stored TMS passwords — keep them secret and unchanged |
+| `JWT_SECRET`, `CREDENTIALS_KEY` | The sign-in session and the encryption of stored TMS passwords: keep them secret and unchanged |
+| `JWT_EXPIRY_HOURS` | How long a sign-in lasts (default 12) |
+| `COOKIE_SECURE` | `1` once the app is served over HTTPS: the session cookie is then sent over HTTPS only |
+| `LOGIN_MAX_FAILURES`, `LOGIN_LOCK_MINUTES` | Wrong passwords for one username from one address before it is locked, and for how long (default 5, 15 minutes) |
+| `FLASK_DEBUG` | `0` = waitress (default). `1` = development server with its debugger: never on a shared network |
+| `PORT` | The port the app listens on |
 
 ## Job videos
 
