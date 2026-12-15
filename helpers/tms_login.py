@@ -44,6 +44,7 @@ from dataclasses import dataclass
 from urllib.parse import urlparse
 
 from helpers import convert
+from helpers.best_effort import ignored
 
 logger = logging.getLogger("tms_login")
 
@@ -447,8 +448,8 @@ class _LoginRun:
         except Exception:
             try:    # the real input is sometimes covered by its styled label
                 self.page.locator("label").filter(has_text=_DONT_ASK).first.click(timeout=2000)
-            except Exception:
-                pass
+            except Exception as exc:
+                ignored(logger, "ticking 'Don't ask again' through its label", exc)
 
     def _call_failed(self, reason: str):
         if self.attempt >= self.max_attempts:

@@ -22,6 +22,7 @@ from helpers.shipment_rules import build_remarks
 
 # (column, label, kind) — kind: text | date | number | upper (codes typed in capitals)
 SHIPMENT_FIELDS = (
+    ("itos_no", "ITOS no.", "text"),
     ("client_ref", "Client ref", "text"),
     ("tms_customer_ref", "TMS customer ref", "text"),
     ("forwarder", "Forwarder", "text"),
@@ -42,6 +43,8 @@ SHIPMENT_FIELDS = (
     ("remarks", "Remarks", "text"),
 )
 CONTAINER_FIELDS = (
+    # each container of a BL can have its own ITOS no. (the source gives one per container); empty = the shipment's
+    ("itos_no", "ITOS no.", "text"),
     ("container_type", "Type", "upper"),
     ("seal_no", "Seal", "text"),
     ("goods", "Goods", "text"),
@@ -62,7 +65,7 @@ _LIMITS = {"country_of_origin": 10, "country_of_destination": 10, "adr_nadr": 40
            "seal_no": 60, "remarks": 255, "depot_out_address": 255, "depot_in_address": 255}
 # a container's own value for these wins over the shipment's (the source gives some per container): editing the
 # shipment's value makes the not-created containers follow it (their own value is set to "the shipment's")
-FOLLOW_SHIPMENT = ("client_ref", "tms_customer_ref", "forwarder", "adr_nadr", "carrier", "vessel_name",
+FOLLOW_SHIPMENT = ("itos_no", "client_ref", "tms_customer_ref", "forwarder", "adr_nadr", "carrier", "vessel_name",
                    "country_of_origin", "country_of_destination", "closing_date", "depot_out_from", "vgm_closing_date",
                    "depot_out_date", "depot_in_date", "depot_out_address", "depot_in_address", "depot_in_reference",
                    "depot_out_reference", "remarks")

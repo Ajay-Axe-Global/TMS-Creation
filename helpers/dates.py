@@ -1,6 +1,6 @@
 """
 Shared timezone/period-range helpers. Originally lived only in
-admin/service.py; pulled out here so other pages (e.g. the SABIC Outbound
+admin/service/; pulled out here so other pages (e.g. the SABIC Outbound
 order-tracking panel) can filter by "Today"/"This week"/"This month" using
 the exact same calendar-boundary semantics as the admin dashboard, instead
 of a second, potentially-drifting implementation.

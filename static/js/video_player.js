@@ -2,8 +2,8 @@
 
      VideoPlayer.open({ title, sub, items: [{ label, url }] })
 
-   `items` are the runs to choose from (a select appears when there is more than one). The file is fetched with the
-   user's login (a <video src> cannot send the Authorization header) and played from memory, so seeking works. */
+   `items` are the runs to choose from (a select appears when there is more than one). The file is fetched (the session
+   cookie goes with it) and played from memory, so seeking works. */
 (function () {
   const STYLE = `
     .vp-overlay { align-items: center; z-index: 120; padding: 20px; }
@@ -74,8 +74,7 @@
     release();
     say("Loading the recording…");
     try {
-      const res = await fetch(item.url, { headers: { Authorization: "Bearer " + Auth.token } });
-      if (res.status === 401) { Auth.logout(); return; }
+      const res = await authFetch(item.url);
       if (!res.ok) throw new Error(res.status === 404 ? "This recording has been deleted." : `The recording could not be loaded (${res.status}).`);
       const blob = await res.blob();
       if (mine !== token) return;                      // another run was picked, or the player was closed

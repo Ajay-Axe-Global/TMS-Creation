@@ -17,9 +17,10 @@ for _stream in (sys.stdout, sys.stderr):
     if hasattr(_stream, "reconfigure"):
         _stream.reconfigure(encoding="utf-8", errors="replace")
 
-from flask import Flask, send_from_directory  # noqa: E402
+from flask import Flask, redirect, send_from_directory  # noqa: E402
 
 from database.seed import seed  # noqa: E402
+from helpers.decorators import current_identity  # noqa: E402
 from helpers.tms_worker import start_workers  # noqa: E402
 from routes import register_all  # noqa: E402
 
@@ -46,7 +47,16 @@ def _setup_logging():
 def _running_in_reloader_watcher() -> bool:
     # Flask's debug reloader forks a second process; only the process that actually serves
     # requests may run singleton background work (the TMS workers), or it would start twice.
-    return os.getenv("FLASK_DEBUG", "1") == "1" and os.environ.get("WERKZEUG_RUN_MAIN") != "true"
+    return _debug() and os.environ.get("WERKZEUG_RUN_MAIN") != "true"
+
+
+def _debug() -> bool:
+    # Off unless asked for: the debug server must never be the default on a LAN-reachable port.
+    return os.getenv("FLASK_DEBUG", "0") == "1"
+
+
+def _home(identity) -> str:
+    return "/admin" if identity["role"] == "admin" else "/dashboard"
 
 
 def _lan_ip() -> str:
@@ -80,13 +90,23 @@ def create_app() -> Flask:
         resp.headers["Cache-Control"] = "no-store"
         return resp
 
+    # The pages are guarded here, on the server, from the HttpOnly session cookie: the browser's scripts cannot see
+    # the token, so they no longer decide whether someone is signed in.
     @app.route("/")
     @app.route("/login")
     def login_page():
+        identity, _ = current_identity()
+        if identity:
+            return redirect(_home(identity))
         return send_from_directory(BASE_DIR / "auth", "login.html")
 
     @app.route("/dashboard")
     def dashboard_page():
+        identity, _ = current_identity()
+        if identity is None:
+            return redirect("/login")
+        if identity["role"] == "admin":
+            return redirect("/admin")
         return send_from_directory(BASE_DIR / "auth", "dashboard.html")
 
     @app.route("/auth/<path:filename>")
@@ -95,6 +115,11 @@ def create_app() -> Flask:
 
     @app.route("/admin")
     def admin_page():
+        identity, _ = current_identity()
+        if identity is None:
+            return redirect("/login")
+        if identity["role"] != "admin":
+            return redirect("/dashboard")
         return send_from_directory(BASE_DIR / "admin" / "templates", "dashboard.html")
 
     @app.route("/static/<path:filename>")
@@ -125,7 +150,7 @@ app = create_app()
 
 if __name__ == "__main__":
     port = int(os.getenv("PORT", "5001"))
-    if os.getenv("FLASK_DEBUG", "1") == "1":
+    if _debug():
         if os.environ.get("WERKZEUG_RUN_MAIN") == "true":
             print(f"Running on http://{_lan_ip()}:{port} (LAN)")
         app.run(debug=True, host="0.0.0.0", port=port, threaded=True)

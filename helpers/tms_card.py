@@ -12,8 +12,12 @@ The suffixes after "--" are generated class-name hashes that can change with a B
 Central release, so the same element is also looked up by the stable class-name prefixes,
 and finally by the card's level-2 heading.
 """
+import logging
 import re
 import time
+from helpers.best_effort import ignored
+
+logger = logging.getLogger("tms_card")
 
 _LEADING_DIGITS = re.compile(r"^\s*(\d+)")
 _HEADING_NUMBER = re.compile(r"^\s*(\d{6,})\b")
@@ -58,8 +62,8 @@ def order_no_in(frame) -> str | None:
                 match = _HEADING_NUMBER.match(heading.text_content() or "")
                 if match:
                     return match.group(1)
-    except Exception:
-        pass
+    except Exception as exc:
+        ignored(logger, "reading the order number from the card heading", exc)
     return None
 
 

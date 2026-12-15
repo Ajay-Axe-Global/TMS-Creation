@@ -1,6 +1,4 @@
 (async function () {
-  if (!Auth.token) { window.location.href = "/login"; return; }
-
   document.getElementById("logout-btn").addEventListener("click", () => Auth.logout());
   ui.themeToggle(document.getElementById("theme-btn"));
 

@@ -1,7 +1,7 @@
 """
 Business logic behind /api/admin/mapping and /api/admin/clients/<id>/mapping — the client's TMS field mapping
-(engine/). Same rules as admin/service.py: functions take an open session, raise ServiceError for what the caller did
-wrong, and commit their own writes; routes/admin_routes.py only translates HTTP <-> this.
+(engine/). Same rules as admin/service/: functions take an open session, raise ServiceError for what the caller did
+wrong, and commit their own writes; routes/admin/ only translates HTTP <-> this.
 """
 from admin.service import ServiceError
 from database.models import Client, ClientMapping, Shipment

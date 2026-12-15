@@ -30,6 +30,7 @@ from database.db import SessionLocal
 from database.models import JobArtifact, JobLog, TmsJob
 from helpers import flows, job_video, jobs, order_builder, shipment_files, tms_login, tms_nav
 from helpers.flow_errors import FlowFailed, FlowNotReady
+from helpers.best_effort import ignored
 
 logger = logging.getLogger("tms_worker")
 
@@ -51,11 +52,29 @@ def headless() -> bool:
 
 # ── one job ──────────────────────────────────────────────────────────────────
 
-def _evidence(db, job: TmsJob, page) -> None:
-    """Failure screenshot, saved under uploads/jobs/<id>/ and recorded as an artifact."""
+# A red banner laid over the top of the page just before the failure screenshot: why the run stopped, with the text of
+# the TMS message that caused it. The flow's message watcher closes BC's message boxes the moment they appear, so the
+# box itself is never on the screenshot.
+_NOTE_JS = r"""(text) => {
+  let d = document.getElementById('__pwFailNote');
+  if (!d) { d = document.createElement('div'); d.id = '__pwFailNote'; document.body.appendChild(d); }
+  d.style.cssText = 'position:fixed;top:0;left:0;right:0;z-index:2147483647;background:#b42318;color:#fff;' +
+    'font:14px/1.4 Segoe UI,Arial,sans-serif;padding:10px 14px;white-space:pre-wrap;box-shadow:0 2px 6px rgba(0,0,0,.3)';
+  d.textContent = 'Run stopped: ' + text;
+  return true; }"""
+
+
+def _evidence(db, job: TmsJob, page, note: str | None = None) -> None:
+    """Failure screenshot, saved under uploads/jobs/<id>/ and recorded as an artifact. `note` (why the run stopped)
+    is shown on it as a banner."""
     try:
         folder = EVIDENCE_DIR / str(job.id)
         folder.mkdir(parents=True, exist_ok=True)
+        if note:
+            try:
+                page.evaluate(_NOTE_JS, str(note)[:1500])
+            except Exception as exc:
+                ignored(logger, "showing the stop reason on the failure screenshot", exc)
         page.screenshot(path=str(folder / "failure.png"))
         db.add(JobArtifact(job_id=job.id, kind="screenshot", path=f"jobs/{job.id}/failure.png"))
         db.commit()
@@ -210,7 +229,7 @@ def run_job(db, browser, job_id: int, *, bc_url: str | None = None) -> None:
             jobs.set_outcome(db, job, "failed", code=e.code, message=str(e))
     except tms_nav.TmsNavigationError as e:
         if page:
-            _evidence(db, job, page)
+            _evidence(db, job, page, note=str(e))
         jobs.set_outcome(db, job, "failed", code="navigation", message=str(e))
     except FlowFailed as e:
         res = e.result or {}
@@ -218,7 +237,7 @@ def run_job(db, browser, job_id: int, *, bc_url: str | None = None) -> None:
             _store_result(db, job, {"orders": res.get("orders") or {}, "file_no": res.get("file_no")})
         _store_flow_log(db, job, res.get("log") or [])
         if page:
-            _evidence(db, job, page)
+            _evidence(db, job, page, note=str(e))
         db.refresh(job.shipment)
         saved = job.shipment.tms_first_order_no
         advice = (" Orders already created in TMS were recorded — check TMS; this shipment will not be created again."
@@ -229,19 +248,19 @@ def run_job(db, browser, job_id: int, *, bc_url: str | None = None) -> None:
         jobs.set_outcome(db, job, "failed", code="flow_failed", message=str(e) + advice)
     except FlowNotReady as e:
         if page:
-            _evidence(db, job, page)
+            _evidence(db, job, page, note=str(e))
         jobs.set_outcome(db, job, "failed", code="flow_not_implemented", message=str(e))
     except Exception as e:                                   # noqa: BLE001 — a job must always end
         logger.exception("Job %s crashed", job_id)
         if page:
-            _evidence(db, job, page)
+            _evidence(db, job, page, note=f"Unexpected error: {e}")
         jobs.set_outcome(db, job, "failed", code="unexpected", message=f"Unexpected error: {e}")
     finally:
         if context is not None:
             try:
                 context.close()               # this is what completes the video file (also after a browser crash)
-            except Exception:
-                pass
+            except Exception as exc:
+                ignored(logger, "closing the browser context", exc)
         job_video.finish(db, recording, job)  # keeps whatever was recorded, success or not; sets how long it is kept
 
 

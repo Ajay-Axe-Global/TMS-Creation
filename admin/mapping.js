@@ -1,7 +1,7 @@
 /* The field-mapping editor of Admin > Clients: the client's TMS template. Every TMS field (General, Lines, Goods,
    Remarks) gets a dropdown of our database values, a separator / date format where it is needed, and the whole template
    can be copied from another client. Talks to /api/admin/mapping/catalog and /api/admin/clients/<id>/mapping/*.
-   admin.js opens it with MappingEditor.open(clientId); a publish / unpublish fires the "mapping-changed" event. */
+   admin/js/clients.js opens it with MappingEditor.open(clientId); a publish / unpublish fires the "mapping-changed" event. */
 (function () {
   const $ = id => document.getElementById(id);
   const TEXT = "__text";                                    // the dropdown's "Fixed text…" choice
@@ -259,7 +259,7 @@
           if (!off) b.fields.forEach(f => { f.no = ++n; card.appendChild(fieldRow(f)); });
           const until = { depot_out: "depot_out_until_same", depot_in: "depot_in_until_same", others: "others_until_same" }[b.block];
           if (!off && until) card.insertAdjacentHTML("beforeend", check(until, "Booked Until = Booked From"));
-          if (b.block === "unload_wh") card.insertAdjacentHTML("beforeend",
+          if (b.left_alone) card.insertAdjacentHTML("beforeend",
             `<div class="map-auto"><span>Not mapped</span><em>the cell is left alone</em></div>`);
           blocks.appendChild(card);
         });

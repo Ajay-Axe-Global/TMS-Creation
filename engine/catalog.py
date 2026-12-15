@@ -6,7 +6,7 @@ touches the database or the browser, so it is the one place a developer edits to
     SOURCE_VALUES                       what a mapping can choose from (our DB's shipment / container / depot values)
     KEYS                                "general.customerRef", "lines.depot_out.date" ... = what a mapping stores per field
 
-Adding a TMS field = one entry below (+ the typing line for it in helpers/tms_creation.py when it is a Lines / Cargo
+Adding a TMS field = one entry below (+ the typing line for it in helpers/tms_creation/lines.py or cargo_remarks.py when it is a Lines / Cargo
 column). It then appears in every client's mapping, empty until someone maps it; clients that leave it empty are not
 affected, because the flow only types a field that has a value.
 """
@@ -62,7 +62,13 @@ LINES = {
     "others": ("All other rows", (Field("date", "Booked DateTime From", kind="date"),)),
     # the UNLOAD WH row's Order Line Ref 1: typed only when the client maps it (each copy gets its container's value)
     "unload_wh": ("UNLOAD WH", (Field("ref", "Unload Ref (Order Line Ref 1)"),)),
+    # trade lanes with UNCOUPLE / COUPLE rows (DEPOT OUT, UNCOUPLE, COUPLE, DEPOT IN): their Order Line Ref 1, typed
+    # only when the client maps it, on every row with that action code (each copy gets its container's value)
+    "uncouple": ("UNCOUPLE", (Field("ref", "Order Line Ref 1"),)),
+    "couple": ("COUPLE", (Field("ref", "Order Line Ref 1"),)),
 }
+# Lines rows that only take an Order Line Ref 1 (block -> action code). Adding a row here offers it in every mapping.
+REF_ROWS = {"uncouple": "UNCOUPLE", "couple": "COUPLE"}
 
 # ── Order Cargo grid (columns found by their caption) and the Order Remarks line ───────────────────────────────────
 CARGO = (
@@ -129,7 +135,7 @@ def general(group: str | None = None, *, per_order: bool | None = None):
 
 
 def fill_options(f: Field) -> dict:
-    """The keyword options helpers/tms_creation.Creation.fill takes for this field."""
+    """The keyword options helpers/tms_creation Creation.fill (base.py) takes for this field."""
     return {k: True for k, on in (("lookup", f.kind == "lookup"), ("date", f.kind == "date"), ("vat", f.vat),
                                   ("native", f.kind == "choice")) if on}
 
@@ -179,7 +185,7 @@ def sections() -> list[dict]:
              "general.containerType": "must be equal on every container"}
     general_fields = [{"key": f"general.{f.key}", "label": f.label, "kind": f.kind, "note": notes.get(f"general.{f.key}", ""),
                        "choices": list(f.choices)} for f in GENERAL if f.mappable]
-    lines = [{"block": block, "title": action,
+    lines = [{"block": block, "title": action, "left_alone": block == "unload_wh" or block in REF_ROWS,
               "fields": [{"key": f"lines.{block}.{f.key}", "label": f.label, "kind": f.kind} for f in fields]}
              for block, (action, fields) in LINES.items()]
     cargo = [{"key": f"cargo.{f.key}", "label": f.label, "kind": f.kind} for f in CARGO]

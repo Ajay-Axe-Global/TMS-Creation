@@ -25,7 +25,7 @@ ALLOWED_EXTENSIONS = {".pdf", ".png", ".jpg", ".jpeg", ".tif", ".tiff", ".doc", 
 
 # The document types offered in the attach panel, in display order: (TMS Document Types zone id, label).
 # The id is the `div.docTypedCol#<id>` the flow drops the file on, so it must match TMS exactly.
-DOC_TYPES = [("ANDER", "ANDER"), ("CUSTOMS", "CUSTOMS"), ("DN", "DN")]
+DOC_TYPES = [("ANDER", "ANDER"), ("CUSTOMS", "CUSTOMS"), ("DN", "DN"), ("ORDER", "ORDER")]
 DOC_TYPE_IDS = {t for t, _ in DOC_TYPES}
 
 

@@ -42,6 +42,7 @@ CONSTANT_FIELDS = {f.key for f in catalog.general("once")}               # typed
 LINE_KEYS = {"DEPOT OUT": "depot_out", "DEPOT IN": "depot_in"}  # Lines action -> key in the payload
 LINE_ACTIONS = ("DEPOT OUT", "UNLOAD", "DEPOT IN")              # the Lines rows, top to bottom (UNLOAD has no depot of its own)
 UNLOAD_WH = "UNLOAD WH"       # lines(v) may give its "ref": the UNLOAD WH row's Order Line Ref 1 (the Unload Ref)
+REF_ROW_ACTIONS = tuple(catalog.REF_ROWS.values())  # UNCOUPLE / COUPLE: lines(v) may give their "ref" (Order Line Ref 1)
 OTHER_LINES = "OTHERS"        # every Lines row that is not DEPOT OUT / DEPOT IN (TMS may generate any number of them,
                               # even with the same action code twice): lines(v) gives them only booked dates
 LINE_VALUES = {"ref", "bookedFrom", "bookedUntil"}
@@ -105,7 +106,7 @@ class Spec:
         bad = sorted(set(self.general(empty)) - set(GENERAL_FIELDS) - CONSTANT_FIELDS - {"sealNo", "containerNo"})
         if self.lines:
             got = self.lines(empty)
-            bad += sorted(a for a in got if a not in (*LINE_ACTIONS, OTHER_LINES, UNLOAD_WH))
+            bad += sorted(a for a in got if a not in (*LINE_ACTIONS, OTHER_LINES, UNLOAD_WH, *REF_ROW_ACTIONS))
             bad += sorted(v for vals in got.values() for v in set(vals) - LINE_VALUES)
         if self.cargo:
             bad += sorted(set(self.cargo(empty)) - CARGO_VALUES)
@@ -241,6 +242,10 @@ def build_job(session, payload: dict, files: list, flow) -> dict:
     unload_ref = lambda c: (None if UNLOAD_WH not in lines_of(c)                       # noqa: E731
                             else _text((lines_of(c)[UNLOAD_WH] or {}).get("ref")))
     data["unloadWhRef"] = unload_ref(first)
+    # UNCOUPLE / COUPLE ...: {action: ref} for the rows the client maps ("" = mapped, this container has none)
+    row_refs = lambda c: {a: _text((lines_of(c)[a] or {}).get("ref"))                     # noqa: E731
+                          for a in REF_ROW_ACTIONS if a in lines_of(c)}
+    data["rowRefs"] = row_refs(first)
 
     # ── Order Cargo: one line, from the first container ──
     cg = cargo_of(first)
@@ -269,6 +274,7 @@ def build_job(session, payload: dict, files: list, flow) -> dict:
         return {"containerNo": c["container_no"], "containerNoText": gc.get("containerNo") or c["container_no"],
                 "otherFrom": _text(oth.get("bookedFrom")), "otherUntil": _text(oth.get("bookedUntil")),
                 "unloadWhRef": unload_ref(c),
+                "rowRefs": row_refs(c),
                 "sealNo": gc.get("sealNo", ""),
                 # the General fields this order must end with; the flow corrects those that differ from the first order
                 "general": {f: gc[f] for f in GENERAL_FIELDS if f in gc and f not in SAME_ON_ALL_ORDERS},

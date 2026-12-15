@@ -1,6 +1,6 @@
 """
 Sabic — what is typed into TMS, and in which format. The functions below decide the final text of every field; where
-it is typed and the browser work are shared by every customer (helpers/order_builder.py, helpers/tms_creation.py).
+it is typed and the browser work are shared by every customer (helpers/order_builder.py, helpers/tms_creation/).
 `v` is one container's values (see helpers/order_builder.py); a field that is not returned stays empty.
 Started from Emvia's functions. Differences: Customer Ref. is the client ref alone, Booking Ref. is BL no./ITOS no.,
 dates are typed without a time, and every Lines row between Depot Out and Depot In gets the Depot Out date ("OTHERS").

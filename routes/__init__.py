@@ -1,5 +1,5 @@
 from clients import TASK_REGISTRY
-from routes.admin_routes import bp as admin_bp
+from routes.admin import bp as admin_bp
 from routes.auth_routes import bp as auth_bp
 
 

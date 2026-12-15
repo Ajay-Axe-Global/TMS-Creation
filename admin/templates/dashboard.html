@@ -20,7 +20,7 @@
   </div>
 
   <div class="app-shell">
-    <!-- ═══════════ sidebar: brand, navigation (the .tab-btn buttons admin.js switches on), footer ═══════════ -->
+    <!-- ═══════════ sidebar: brand, navigation (the .tab-btn buttons admin/js/core.js switches on), footer ═══════════ -->
     <aside class="sidebar" id="sidebar">
       <div class="sidebar-brand">
         <span class="logo">
@@ -562,7 +562,15 @@
   <script src="/auth/client.js"></script>
   <script src="/static/js/video_player.js"></script>
   <script src="/admin/mapping.js"></script>
-  <script src="/admin/admin.js"></script>
+  <!-- the Admin page script, one file per tab; plain scripts sharing one scope, so the ORDER matters (main.js last) -->
+  <script src="/admin/js/core.js"></script>
+  <script src="/admin/js/users.js"></script>
+  <script src="/admin/js/clients.js"></script>
+  <script src="/admin/js/lookups.js"></script>
+  <script src="/admin/js/dashboard.js"></script>
+  <script src="/admin/js/videos.js"></script>
+  <script src="/admin/js/audit.js"></script>
+  <script src="/admin/js/main.js"></script>
 </body>
 
 </html>
